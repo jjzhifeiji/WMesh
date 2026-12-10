@@ -68,7 +68,7 @@ make down      # 停容器，保留数据卷
 | `OSS_PORT` / `OSS_CONSOLE_PORT` | S3 端点（默认 52900）与 RustFS 管理台（默认 52901，用同一对密钥登录） |
 | `WMESH_REGISTRY` / `WMESH_VERSION` | 镜像前缀与标签，供 `make push` |
 | `WMESH_LOG_LEVEL` | app JSON 日志级别，默认 info |
-| `LOKI_URL` | Alloy 推送地址，默认 `http://154.82.81.16:3100/loki/api/v1/push` |
+| `LOKI_URL` | Alloy 推送地址，默认 `http://47.104.80.10:3100/loki/api/v1/push` |
 
 服务进程直接读 `WMESH_*` 环境变量（见 `server/internal/platform/config`）；`/healthz` 报告版本、库与 OSS 状态。
 

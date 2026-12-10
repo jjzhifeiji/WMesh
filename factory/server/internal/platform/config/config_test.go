@@ -128,7 +128,7 @@ func TestLoadPackTLS(t *testing.T) {
 		mqtt    string // 期望的 MQTT 地址
 		packTLS bool   // 期望是否自动切
 	}{
-		{"compose 默认明文", map[string]string{"WMESH_WAN_URL": "http://154.82.81.16:52080", "WMESH_WAN_MQTT_URL": "tcp://154.82.81.16:52183"}, "https://154.82.81.16:52443", "ssl://154.82.81.16:52883", true},
+		{"compose 默认明文", map[string]string{"WMESH_WAN_URL": "http://47.104.80.10:52080", "WMESH_WAN_MQTT_URL": "tcp://47.104.80.10:52183"}, "https://47.104.80.10:52443", "ssl://47.104.80.10:52883", true},
 		{"MQTT 留空", map[string]string{"WMESH_WAN_URL": "http://wan.example:52080"}, "https://wan.example:52443", "ssl://wan.example:52883", true},
 		{"改过端口", map[string]string{"WMESH_WAN_URL": "http://wan.example:52080", "WMESH_WAN_HTTPS_PORT": "8443", "WMESH_WAN_MQTTS_PORT": "8883"}, "https://wan.example:8443", "ssl://wan.example:8883", true},
 		{"已是 https", map[string]string{"WMESH_WAN_URL": "https://wan.example:9443", "WMESH_WAN_MQTT_URL": "ssl://wan.example:9883"}, "https://wan.example:9443", "ssl://wan.example:9883", true},

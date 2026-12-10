@@ -14,7 +14,7 @@ usage() {
               同机部署时要带上 host.docker.internal 或宿主机网关地址
   --renew     沿用已有 CA 只重签服务端证书，厂端的 CA 不用换（需要 ca.key 在输出目录里）
 
-例: scripts/gen-wan-tls.sh global/tls 154.82.81.16 host.docker.internal
+例: scripts/gen-wan-tls.sh global/tls 47.104.80.10 host.docker.internal
 EOF
 }
 

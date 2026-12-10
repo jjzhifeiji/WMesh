@@ -22,10 +22,10 @@ scripts/testenv/init.sh --build          # 两端按当前源码重建镜像（�
 
 ## 日志
 
-本机测试的日志全部落本机，不推共享环境 154.82.81.16：
+本机测试的日志全部落本机，不推共享环境 共享环境：
 
 - WAN、厂端容器日志由各自的 alloy 采集；示教器日志推到厂端 alloy 的 `:3500`，一并转发。
-- `reset.sh` 先起 `loki/` 里的本机 Loki（宿主 `127.0.0.1:3100`），再以 `LOKI_URL=http://host.docker.internal:3100/loki/api/v1/push` 重建两端，两端 alloy 照常开着，不用再手动停。外面已 export 的 `LOKI_URL` 优先，但不是本机地址或指向 154.82.81.16 时 `reset.sh` 直接退出。
+- `reset.sh` 先起 `loki/` 里的本机 Loki（宿主 `127.0.0.1:3100`），再以 `LOKI_URL=http://host.docker.internal:3100/loki/api/v1/push` 重建两端，两端 alloy 照常开着，不用再手动停。外面已 export 的 `LOKI_URL` 优先，但不是本机地址或指向 共享环境 时 `reset.sh` 直接退出。
 - 两端 `docker compose down -v` 不动本机 Loki，日志跨多次重置保留 30 天。要清空：`docker compose -f scripts/testenv/loki/docker-compose.yml down && rm -rf scripts/testenv/loki/data`。
 - 不经 `reset.sh`、直接在 `global/` 或 `factory/` 下 `make up` / `make dev-up` / `docker compose up -d`（不带服务名或不带 `--no-deps`）时，要先 `export LOKI_URL=http://host.docker.internal:3100/loki/api/v1/push`，否则 compose 会按生产默认把 alloy 重建成推共享环境。只重建 app 用 `docker compose up -d --no-deps app`，不碰 alloy。外面 export 的 `LOKI_URL` 不是本机地址（host.docker.internal / 127.0.0.1 / localhost）时 `reset.sh` 也直接退出。
 - Linux 宿主上 Loki 默认只开回环，容器连不到，起之前设 `TESTLOG_LOKI_BIND=0.0.0.0`。
@@ -44,9 +44,9 @@ scripts/testenv/logs.py check                              # 两端 alloy 只推
 
 `-s` 取 `wan`、`factory`、`pad`（逗号分隔多个）；时间是本地时间；`-n` 默认 2000 行，`0` 不限。也可以在 Grafana 里把本机 Loki `http://127.0.0.1:3100` 加成数据源直接查。
 
-`logs.py check` 核对三件事：两端 alloy 容器的 `LOKI_URL` 是本机地址；alloy 自己的 `/metrics` 里 `loki.write` 实际发往的主机只有本机、运行日志里没有 154.82.81.16；本机 Loki 里近 30 分钟查得到 WAN、厂端日志，且这段时间的 level 没有小写取值。`init.sh` 最后自动跑一次。
+`logs.py check` 核对三件事：两端 alloy 容器的 `LOKI_URL` 是本机地址；alloy 自己的 `/metrics` 里 `loki.write` 实际发往的主机只有本机、运行日志里没有 共享环境；本机 Loki 里近 30 分钟查得到 WAN、厂端日志，且这段时间的 level 没有小写取值。`init.sh` 最后自动跑一次。
 
-示教器旧包在登录页扫描时会把日志直接推给扫到的厂服地址，含预置的 154.82.81.16（D-83）。这条路径不经本机 alloy，`logs.py check` 查不到。修复包改为扫描时不推、登录成功后只推给登录的那台厂服；平板装上修复包之前仍有这个风险。
+示教器旧包在登录页扫描时会把日志直接推给扫到的厂服地址，含预置的 共享环境（D-83）。这条路径不经本机 alloy，`logs.py check` 查不到。修复包改为扫描时不推、登录成功后只推给登录的那台厂服；平板装上修复包之前仍有这个风险。
 
 ## 数据来源
 

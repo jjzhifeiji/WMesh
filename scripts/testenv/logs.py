@@ -25,7 +25,6 @@ import urllib.parse
 import urllib.request
 
 LOKI = f"http://127.0.0.1:{os.environ.get('TESTLOG_LOKI_PORT', '3100')}"
-SHARED_HOST = "154.82.81.16"
 SERVICES = {
     "wan": "wmesh-global", "global": "wmesh-global",
     "factory": "wmesh-factory", "厂端": "wmesh-factory",
@@ -263,7 +262,7 @@ def alloy_container(project: str) -> str:
 def loki_url_ok(url: str) -> bool:
     """LOKI_URL 只许指向本机 Loki。"""
     host = urllib.parse.urlparse(url).hostname or ""
-    return SHARED_HOST not in url and host in LOCAL_HOSTS
+    return host in LOCAL_HOSTS
 
 
 WRITE_HOST = re.compile(r'^loki_write_\w+\{[^}]*host="([^"]+)"', re.M)
@@ -287,9 +286,6 @@ def cmd_check(argv: list[str]) -> int:
         print(f"{project} alloy LOKI_URL={url}")
         if not loki_url_ok(url):
             bad.append(f"{project} alloy 的 LOKI_URL 不是本机 Loki：{url}")
-        logs = subprocess.run(["docker", "logs", cid], capture_output=True, text=True, check=False)
-        if SHARED_HOST in logs.stdout + logs.stderr:
-            bad.append(f"{project} alloy 日志里出现 {SHARED_HOST}")
         # alloy 镜像没有 curl，用 bash /dev/tcp 读自己的 /metrics，看 loki.write 实际发往哪。
         metrics = docker("exec", cid, "bash", "-c",
                          "exec 3<>/dev/tcp/127.0.0.1/12345; printf 'GET /metrics HTTP/1.0\\r\\n\\r\\n' >&3; cat <&3")

@@ -19,7 +19,6 @@ LOKI_COMPOSE="$ROOT/scripts/testenv/loki/docker-compose.yml"
 LOKI_READY="http://127.0.0.1:${TESTLOG_LOKI_PORT:-3100}/ready"
 export LOKI_URL="${LOKI_URL:-http://host.docker.internal:${TESTLOG_LOKI_PORT:-3100}/loki/api/v1/push}"
 case "$LOKI_URL" in
-  *154.82.81.16*) echo "LOKI_URL=$LOKI_URL 指向共享环境，本机测试不许推那里；unset LOKI_URL 用本机 Loki" >&2; exit 1 ;;
   http://host.docker.internal[:/]*|http://127.0.0.1[:/]*|http://localhost[:/]*) ;;
   *) echo "LOKI_URL=$LOKI_URL 不是本机 Loki（只认 host.docker.internal / 127.0.0.1 / localhost）；unset LOKI_URL 用本机 Loki" >&2; exit 1 ;;
 esac

@@ -70,16 +70,15 @@ class TimeTest(unittest.TestCase):
 class SafetyTest(unittest.TestCase):
     def test_loki_url_only_local(self):
         self.assertTrue(logs.loki_url_ok("http://host.docker.internal:3100/loki/api/v1/push"))
-        self.assertFalse(logs.loki_url_ok("http://154.82.81.16:3100/loki/api/v1/push"))
         self.assertFalse(logs.loki_url_ok("http://10.0.0.5:3100/loki/api/v1/push"))
         self.assertFalse(logs.loki_url_ok(""))
 
     def test_write_hosts_from_metrics(self):
         m = ('# HELP loki_write_sent_bytes_total x\n'
              'loki_write_sent_bytes_total{component_id="loki.write.loki",component_path="/",host="host.docker.internal:3100"} 10\n'
-             'loki_write_dropped_entries_total{component_id="loki.write.loki",host="154.82.81.16:3100",reason="x"} 1\n'
+             'loki_write_dropped_entries_total{component_id="loki.write.loki",host="203.0.113.16:3100",reason="x"} 1\n'
              'other_metric{host="a"} 1\n')
-        self.assertEqual(logs.write_hosts(m), {"host.docker.internal:3100", "154.82.81.16:3100"})
+        self.assertEqual(logs.write_hosts(m), {"host.docker.internal:3100", "203.0.113.16:3100"})
 
 
 class FetchTest(unittest.TestCase):

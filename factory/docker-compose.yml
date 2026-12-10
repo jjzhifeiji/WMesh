@@ -126,7 +126,7 @@ services:
     user: "0:0"
     environment:
       # 生产默认推共享 Loki；本机测试由 scripts/testenv/reset.sh 覆盖成本机 Loki（host.docker.internal:3100）。
-      LOKI_URL: ${LOKI_URL:-http://154.82.81.16:3100/loki/api/v1/push}
+      LOKI_URL: ${LOKI_URL:-http://47.104.80.10:3100/loki/api/v1/push}
       WMESH_SIDE: factory
       COMPOSE_PROJECT_NAME: wmesh-factory
     volumes:
