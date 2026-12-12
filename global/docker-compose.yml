@@ -16,6 +16,8 @@ services:
       WMESH_ADMIN_LOGIN: ${WMESH_ADMIN_LOGIN:-wan}
       WMESH_ADMIN_PASSWORD: ${WMESH_ADMIN_PASSWORD:?set WMESH_ADMIN_PASSWORD in .env}
       WMESH_ADMIN_RESET: ${WMESH_ADMIN_RESET:-}
+      # 免登录发布：scripts/publish.sh 不登录直接发包、确认云端包；设 false 关掉
+      WMESH_OPEN_DEPLOY: ${WMESH_OPEN_DEPLOY:-true}
       WMESH_OSS_ENDPOINT: http://oss:9000
       WMESH_OSS_BUCKET: ${OSS_BUCKET:-wmesh-global}
       WMESH_OSS_ACCESS_KEY: ${OSS_ACCESS_KEY:-wmesh}

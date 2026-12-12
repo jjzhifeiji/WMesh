@@ -243,7 +243,7 @@ func (h *Handler) storageUsage(w http.ResponseWriter, r *http.Request) {
 // 发布一条只向前的软件版本；JSON 或 multipart 均可。
 func (h *Handler) publishSoftware(w http.ResponseWriter, r *http.Request) {
 	// 先验管理员；匿名不读包，免得白收几百兆。
-	if _, err := h.svc.Auth.RequireAdmin(r.Context(), bearer(r)); err != nil {
+	if err := h.svc.Updates.RequireDeployer(r.Context(), bearer(r)); err != nil {
 		// 按业务错误回写，内部细节不出网。
 		writeErr(w, err)
 		return

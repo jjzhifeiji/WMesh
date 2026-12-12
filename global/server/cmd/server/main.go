@@ -87,6 +87,13 @@ func run(ctx context.Context, log *slog.Logger) error {
 	svc := service.NewService(store.Open(db))
 	// 正在跑的版本算已装基线，首装不被提示装回同版或旧版。
 	svc.Updates.SetRunningSoftware(release.Code, release.Name)
+	// 免登录发布：发包、发布列表、确认云端包、看进度不带会话也放行。
+	svc.Updates.SetOpenDeploy(cfg.OpenDeploy)
+	// 开着就在启动日志里提醒一句。
+	if cfg.OpenDeploy {
+		// 免登录发布是放开的口子，日志里留痕。
+		log.Warn("open deploy on: software publish/confirm without login")
+	}
 	// 确认只把 tar 落到更新目录；真正换容器由本机 updater 做。
 	updateDir := appupdate.Dir(cfg.UpdateDir)
 	// 把落盘位置交给更新服务，确认后才写目录。

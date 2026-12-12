@@ -35,6 +35,7 @@ type kernel struct {
 	runningCode   int64         // 本进程云端服务版本号；已装基线不低于它，测试可零
 	runningName   string        // 本进程云端服务版本名；库里没这版发布行时给人看
 	imageJanitor  ImageJanitor  // 请 updater 清无用镜像；测试可空
+	openDeploy    bool          // 免登录发布：不带会话也能发包、确认云端包，审计不记人
 
 	cmdKey atomic.Pointer[channelKey] // 下行指令签名钥；启动时载入一次，之后只读
 

@@ -8,6 +8,7 @@ COMPOSE="${COMPOSE:-docker compose}"
 DO_TEST=0
 DO_PULL=0
 DO_BUMP=1
+DO_PUBLISH=0
 KINDS=()
 BACKUP_DIR=""
 # 厂包带的 WAN CA：默认取 global/tls/ca.pem；没有就按 --wan-host 现生成。--no-tls 打明文包。
@@ -33,6 +34,7 @@ usage() {
   --test              打包前跑对应工程测试
   --pull              构建镜像时拉取新的基础镜像
   --no-bump           不改版本，按源码现有号打包
+  --publish           打完直接免登录发布到云端（scripts/publish.py，同管理端选文件夹上传）
   --wan-tls DIR       WAN 证书目录，默认仓库根 global/tls（不入库）
   --wan-host HOST     目录里还没有 CA 时，按这些地址现生成 CA 和 WAN 证书；可写多次
                       （WAN 对厂可见的 IP 或域名；同机部署再加 host.docker.internal）
@@ -421,6 +423,10 @@ while [[ $# -gt 0 ]]; do
       DO_BUMP=0
       shift
       ;;
+    --publish)
+      DO_PUBLISH=1
+      shift
+      ;;
     --wan-tls)
       [[ $# -ge 2 ]] || die "--wan-tls 需要目录"
       WAN_TLS_DIR="$2"
@@ -487,3 +493,8 @@ done
 
 echo "==> 完成"
 ls -lh "${OUT}"/wan_service-* "${OUT}"/factory_service-* "${OUT}"/client_apk-* 2>/dev/null || true
+
+if [[ "$DO_PUBLISH" == 1 ]]; then
+  echo "==> 发布到云端"
+  python3 "${ROOT}/scripts/publish.py" "${OUT}"
+fi

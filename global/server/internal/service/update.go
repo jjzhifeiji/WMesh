@@ -56,6 +56,31 @@ func (s *Updates) SetRunningSoftware(code int64, name string) {
 	s.runningName = name
 }
 
+// SetOpenDeploy 开免登录发布：发包、发布列表、确认云端包、看进度不带会话也放行；带了会话照常按管理员核。
+func (s *Updates) SetOpenDeploy(on bool) { s.openDeploy = on }
+
+// RequireDeployer 接口层读包前先核：管理员会话，或开了免登录发布时不带会话。
+func (s *Updates) RequireDeployer(ctx context.Context, token string) error {
+	// 只要核的结果，不要操作人。
+	_, err := s.deployer(ctx, token)
+	return err
+}
+
+// deployer 发布这几步的操作人：带会话按管理员核；没带且开了免登录发布就放行，审计操作人为空。
+func (s *Updates) deployer(ctx context.Context, token string) (*uuid.UUID, error) {
+	// 没带会话、开了免登录发布：放行，不记人。
+	if strings.TrimSpace(token) == "" && s.openDeploy {
+		return nil, nil
+	}
+	// 其余照常核管理员会话。
+	admin, err := s.RequireAdmin(ctx, token)
+	// 无效就不能继续，不当已经登录。
+	if err != nil {
+		return nil, err
+	}
+	return &admin.ID, nil
+}
+
 // installedBaseline 云端服务已装基线：库里已装与本进程版本取大。
 func (s *Updates) installedBaseline(ctx context.Context) (int64, error) {
 	// 读本机已经装上的版本，没有则是零。
@@ -193,8 +218,8 @@ func (s *Updates) requireEnrolledFactory(ctx context.Context, factoryID uuid.UUI
 
 // PublishSoftware 由 WAN 管理员发布一条只向前的软件版本。
 func (s *Updates) PublishSoftware(ctx context.Context, token, kind, versionName string, version int64, body []byte) (SoftwareRelease, error) {
-	// 核对当前管理员会话。
-	admin, err := s.RequireAdmin(ctx, token)
+	// 核对操作人：管理员会话，或免登录发布。
+	actor, err := s.deployer(ctx, token)
 	// 无效就不能继续，不当已经登录。
 	if err != nil {
 		return SoftwareRelease{}, err
@@ -204,7 +229,7 @@ func (s *Updates) PublishSoftware(ctx context.Context, token, kind, versionName 
 	// 不是三种安装包之一则拒绝发布或拉取。
 	if !validSoftwareKind(kind) || version < 1 {
 		// 发布安装包被拒就留审计。
-		_ = s.audit(ctx, &admin.ID, nil, nil, "publish_software", target, audit.Deny)
+		_ = s.audit(ctx, actor, nil, nil, "publish_software", target, audit.Deny)
 		return SoftwareRelease{}, domain.ErrInvalidName
 	}
 	// 收成合法值，空或太长不要。
@@ -212,7 +237,7 @@ func (s *Updates) PublishSoftware(ctx context.Context, token, kind, versionName 
 	// 不合法就拒绝，避免脏数据入库。
 	if err != nil {
 		// 发布安装包被拒就留审计。
-		_ = s.audit(ctx, &admin.ID, nil, nil, "publish_software", target, audit.Deny)
+		_ = s.audit(ctx, actor, nil, nil, "publish_software", target, audit.Deny)
 		return SoftwareRelease{}, err
 	}
 	// 取当前最高的一版。
@@ -228,19 +253,19 @@ func (s *Updates) PublishSoftware(ctx context.Context, token, kind, versionName 
 		// 摘要对不上则按损坏拒绝，不能入库或下发。
 		if !digest.Match(body, existing.Digest) {
 			// 发布安装包被拒就留审计。
-			_ = s.audit(ctx, &admin.ID, nil, nil, "publish_software", target, audit.Deny)
+			_ = s.audit(ctx, actor, nil, nil, "publish_software", target, audit.Deny)
 			return SoftwareRelease{}, domain.ErrIntegrity
 		}
 		// 同摘要再发把对象补回，避免进程重启丢内存存根后确认失败。
 		if err := s.blobs.Put(ctx, existing.ObjectKey, body); err != nil {
 			// 发布安装包被拒就留审计。
-			_ = s.audit(ctx, &admin.ID, nil, nil, "publish_software", target, audit.Deny)
+			_ = s.audit(ctx, actor, nil, nil, "publish_software", target, audit.Deny)
 			return SoftwareRelease{}, err
 		}
 		// 刚写进去的就是这份摘要，厂来拉时不必再整包核。
 		s.rememberBlob(existing.ObjectKey, existing.Digest, int64(len(body)))
 		// 审计没记下则中止，不当这次已经成功。
-		if err := s.audit(ctx, &admin.ID, nil, nil, "publish_software", target, audit.Allow); err != nil {
+		if err := s.audit(ctx, actor, nil, nil, "publish_software", target, audit.Allow); err != nil {
 			return SoftwareRelease{}, err
 		}
 		// 同摘要再发也通知一次，漏掉的厂还能补拉。
@@ -254,7 +279,7 @@ func (s *Updates) PublishSoftware(ctx context.Context, token, kind, versionName 
 	// 和已有版本比过再决定能不能清、拉或覆盖。
 	if version < max {
 		// 发布安装包被拒就留审计。
-		_ = s.audit(ctx, &admin.ID, nil, nil, "publish_software", target, audit.Deny)
+		_ = s.audit(ctx, actor, nil, nil, "publish_software", target, audit.Deny)
 		return SoftwareRelease{}, domain.ErrStaleRevision
 	}
 	// 云端包和厂端包分开，拿错种类就拒绝。
@@ -268,7 +293,7 @@ func (s *Updates) PublishSoftware(ctx context.Context, token, kind, versionName 
 		// 和已有版本比过再决定能不能清、拉或覆盖。
 		if version < installed {
 			// 发布安装包被拒就留审计。
-			_ = s.audit(ctx, &admin.ID, nil, nil, "publish_software", target, audit.Deny)
+			_ = s.audit(ctx, actor, nil, nil, "publish_software", target, audit.Deny)
 			return SoftwareRelease{}, domain.ErrStaleRevision
 		}
 	}
@@ -279,7 +304,7 @@ func (s *Updates) PublishSoftware(ctx context.Context, token, kind, versionName 
 	// 包字节进对象存根，库只留摘要。
 	if err := s.blobs.Put(ctx, key, body); err != nil {
 		// 发布安装包被拒就留审计。
-		_ = s.audit(ctx, &admin.ID, nil, nil, "publish_software", target, audit.Deny)
+		_ = s.audit(ctx, actor, nil, nil, "publish_software", target, audit.Deny)
 		return SoftwareRelease{}, err
 	}
 	// 刚写进去的就是这份摘要，厂来拉时不必再整包核。
@@ -293,7 +318,7 @@ func (s *Updates) PublishSoftware(ctx context.Context, token, kind, versionName 
 		// 库里没记上这份，刚写的对象没人用就删掉。
 		s.dropUnusedSoftwareBlob(ctx, kind, version, key)
 		// 发布安装包被拒就留审计。
-		_ = s.audit(ctx, &admin.ID, nil, nil, "publish_software", target, audit.Deny)
+		_ = s.audit(ctx, actor, nil, nil, "publish_software", target, audit.Deny)
 		return SoftwareRelease{}, err
 	}
 	// 并发下别人先发了这一版另一包，库里摘要不是本次的就拒绝。
@@ -301,11 +326,11 @@ func (s *Updates) PublishSoftware(ctx context.Context, token, kind, versionName 
 		// 本次对象没进库，删掉免得留下孤儿。
 		s.dropUnusedSoftwareBlob(ctx, kind, version, key)
 		// 发布安装包被拒就留审计。
-		_ = s.audit(ctx, &admin.ID, nil, nil, "publish_software", target, audit.Deny)
+		_ = s.audit(ctx, actor, nil, nil, "publish_software", target, audit.Deny)
 		return SoftwareRelease{}, domain.ErrIntegrity
 	}
 	// 审计没记下则中止，不当这次已经成功。
-	if err := s.audit(ctx, &admin.ID, nil, nil, "publish_software", target, audit.Allow); err != nil {
+	if err := s.audit(ctx, actor, nil, nil, "publish_software", target, audit.Allow); err != nil {
 		return SoftwareRelease{}, err
 	}
 	// 有效厂立刻去拉厂服务包或 APK，正文仍走 HTTPS。
@@ -336,7 +361,7 @@ func (s *Updates) dropUnusedSoftwareBlob(ctx context.Context, kind string, versi
 // ListSoftwareReleases 给管理台列已发布版本；kind 空则三类都给。
 func (s *Updates) ListSoftwareReleases(ctx context.Context, token, kind string) ([]SoftwareRelease, error) {
 	// 会话有效才做这一步，无效就当没登录。
-	if _, err := s.RequireAdmin(ctx, token); err != nil {
+	if _, err := s.deployer(ctx, token); err != nil {
 		return nil, err
 	}
 	// 不是三种安装包之一则拒绝发布或拉取。
@@ -626,7 +651,7 @@ func (k *kernel) forgetBlobs() {
 // CurrentWANSoftware 本机云端服务已装基线；库里没记且本进程没报版本则为 0。
 func (s *Updates) CurrentWANSoftware(ctx context.Context, token string) (SoftwareRelease, error) {
 	// 会话有效才做这一步，无效就当没登录。
-	if _, err := s.RequireAdmin(ctx, token); err != nil {
+	if _, err := s.deployer(ctx, token); err != nil {
 		return SoftwareRelease{}, err
 	}
 	// 读已装基线，库里已装与本进程版本取大。
@@ -662,7 +687,7 @@ func (s *Updates) CurrentWANSoftware(ctx context.Context, token string) (Softwar
 // PendingWANSoftware 管理员看待确认的云端服务包；没有则空。
 func (s *Updates) PendingWANSoftware(ctx context.Context, token string) (*SoftwareRelease, error) {
 	// 会话有效才做这一步，无效就当没登录。
-	if _, err := s.RequireAdmin(ctx, token); err != nil {
+	if _, err := s.deployer(ctx, token); err != nil {
 		return nil, err
 	}
 	// 读已装基线，库里已装与本进程版本取大。
@@ -692,8 +717,8 @@ func (s *Updates) PendingWANSoftware(ctx context.Context, token string) (*Softwa
 
 // ConfirmWANUpdate 仅 WAN 管理员确认后才写待切换；落地成功才记已装。
 func (s *Updates) ConfirmWANUpdate(ctx context.Context, token, kind string, version int64) error {
-	// 核对当前管理员会话。
-	admin, err := s.RequireAdmin(ctx, token)
+	// 核对操作人：管理员会话，或免登录发布。
+	actor, err := s.deployer(ctx, token)
 	// 无效就不能继续，不当已经登录。
 	if err != nil {
 		return err
@@ -703,7 +728,7 @@ func (s *Updates) ConfirmWANUpdate(ctx context.Context, token, kind string, vers
 	// 云端包和厂端包分开，拿错种类就拒绝。
 	if kind != SoftwareWANService {
 		// 确认安装被拒就留审计。
-		_ = s.audit(ctx, &admin.ID, nil, nil, "confirm_software", target, audit.Deny)
+		_ = s.audit(ctx, actor, nil, nil, "confirm_software", target, audit.Deny)
 		return domain.ErrForbidden
 	}
 	// 读还等着切换的包。
@@ -715,7 +740,7 @@ func (s *Updates) ConfirmWANUpdate(ctx context.Context, token, kind string, vers
 	// 没有待切换或版本不对，就不能确认这一版。
 	if pending == nil || pending.Version != version {
 		// 确认安装被拒就留审计。
-		_ = s.audit(ctx, &admin.ID, nil, nil, "confirm_software", target, audit.Deny)
+		_ = s.audit(ctx, actor, nil, nil, "confirm_software", target, audit.Deny)
 		// 没有待切换或版本不对，就不能确认这一版。
 		if pending == nil {
 			return domain.ErrNotFound
@@ -727,7 +752,7 @@ func (s *Updates) ConfirmWANUpdate(ctx context.Context, token, kind string, vers
 	// 读不到就拒绝，避免按空数据继续。
 	if err != nil {
 		// 确认安装被拒就留审计。
-		_ = s.audit(ctx, &admin.ID, nil, nil, "confirm_software", target, audit.Deny)
+		_ = s.audit(ctx, actor, nil, nil, "confirm_software", target, audit.Deny)
 		// 对象不存在就当没有这份包，不当成别的故障。
 		if errors.Is(err, blob.ErrNotFound) {
 			return domain.ErrIntegrity
@@ -737,7 +762,7 @@ func (s *Updates) ConfirmWANUpdate(ctx context.Context, token, kind string, vers
 	// 摘要对不上则按损坏拒绝，不能入库或下发。
 	if !digest.Match(body, pending.Digest) {
 		// 确认安装被拒就留审计。
-		_ = s.audit(ctx, &admin.ID, nil, nil, "confirm_software", target, audit.Deny)
+		_ = s.audit(ctx, actor, nil, nil, "confirm_software", target, audit.Deny)
 		return domain.ErrIntegrity
 	}
 	// 没挂落盘就跳过，测试可以只走夹具。
@@ -745,12 +770,12 @@ func (s *Updates) ConfirmWANUpdate(ctx context.Context, token, kind string, vers
 		// 没挂落盘就跳过，测试可以只走夹具。
 		if err := s.pendingSink.Stage(kind, version, pending.Digest, body); err != nil {
 			// 确认安装被拒就留审计。
-			_ = s.audit(ctx, &admin.ID, nil, nil, "confirm_software", target, audit.Deny)
+			_ = s.audit(ctx, actor, nil, nil, "confirm_software", target, audit.Deny)
 			return err
 		}
 	}
 	// 按确认结果记已装或保持旧版。
-	return s.finishApply(ctx, &admin.ID, kind, version, target)
+	return s.finishApply(ctx, actor, kind, version, target)
 }
 
 // ApplyProgress 管理员看本机更换进度；就绪则补记已装。
@@ -764,7 +789,7 @@ type ApplyProgress struct {
 // ApplyProgress 读盘上进度；探活通过才记已装，失败补记一条落地拒绝。
 func (s *Updates) ApplyProgress(ctx context.Context, token string) (ApplyProgress, error) {
 	// 会话有效才做这一步，无效就当没登录。
-	if _, err := s.RequireAdmin(ctx, token); err != nil {
+	if _, err := s.deployer(ctx, token); err != nil {
 		return ApplyProgress{}, err
 	}
 	// 没有进度读取器就不确认，避免凭空记已装。
@@ -952,6 +977,10 @@ func (s *Updates) DeleteSoftware(ctx context.Context, token, kind string, versio
 
 // PruneSoftware 清掉该种类所有可删旧包；kind 空则三类都清。
 func (s *Updates) PruneSoftware(ctx context.Context, token, kind string) (int, error) {
+	// 清旧包只给管理员：下面的列表在免登录发布时也放行，不能拿它当登录检查。
+	if _, err := s.RequireAdmin(ctx, token); err != nil {
+		return 0, err
+	}
 	// 列出这一批供后面筛选。
 	items, err := s.ListSoftwareItems(ctx, token, kind)
 	// 列出失败就拒绝，避免交出不完整结果。
