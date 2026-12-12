@@ -1,5 +1,5 @@
 /** 前端版本号，只向前比较。 */
-export const VERSION_CODE = 44;
+export const VERSION_CODE = 45;
 
 /** 前端版本名。 */
-export const VERSION_NAME = "1.0.43";
+export const VERSION_NAME = "1.0.44";
