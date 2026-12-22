@@ -2,8 +2,8 @@
 package release
 
 const (
-	Code    int64 = 42       // 服务版本号，只向前比较
-	Name          = "1.1.40" // 服务版本名
-	WebCode int64 = 42       // 前端版本号，与 frontend/src/shared/version.ts 对齐
-	WebName       = "1.1.40" // 前端版本名
+	Code    int64 = 43       // 服务版本号，只向前比较
+	Name          = "1.1.41" // 服务版本名
+	WebCode int64 = 43       // 前端版本号，与 frontend/src/shared/version.ts 对齐
+	WebName       = "1.1.41" // 前端版本名
 )

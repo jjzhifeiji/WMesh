@@ -2,6 +2,6 @@
 package release
 
 const (
-	Code int64 = 45       // 版本号，只向前比较
-	Name       = "1.0.44" // 给人看的版本名
+	Code int64 = 46       // 版本号，只向前比较
+	Name       = "1.0.45" // 给人看的版本名
 )
