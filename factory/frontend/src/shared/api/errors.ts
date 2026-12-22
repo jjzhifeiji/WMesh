@@ -22,6 +22,7 @@ const zh: Record<string, string> = {
   "role and scope do not match": "不认识的角色",
   "org unit parent would create a cycle": "不能把节点挂到自己或自己的下级",
   "invalid id": "标识格式不对",
+  "invalid batch size": "一次最多删 1000 项，请分批删",
   "invalid name": "名字不能为空，最多 64 个字",
   "name too long": "名字太长，工艺、工程名最多 200 个字",
   "name already exists in this folder": "这个文件夹里已有同名项",

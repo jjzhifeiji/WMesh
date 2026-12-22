@@ -16,6 +16,9 @@ import (
 
 var errInvalidID = errors.New("invalid id") // 路径或 JSON 里的 UUID 无法解析
 
+// 批量操作一个都没给或超过上限。
+var errBatchSize = errors.New("invalid batch size")
+
 var errBodyTooLarge = errors.New("request body too large") // 正文超过本入口上限，回 413
 
 // 正文上限与大正文读时限；超限回 413，匿名者占不住内存。

@@ -1155,3 +1155,21 @@ body,
     overflow: visible;
   }
 }
+
+/* 多选中的行：比悬停深一档，鼠标移开也看得出选了哪些。 */
+.fs-row.is-multi,
+.fs-row.is-multi:hover {
+  background: #e3f1ec;
+}
+
+/* 批量删除被拒时列出的占用项：一行一个，太多就在框里滚。 */
+.fs-blockers {
+  max-height: 320px;
+  overflow: auto;
+  line-height: 1.9;
+}
+
+.fs-blockers-tip {
+  margin-top: 8px;
+  color: rgba(0, 0, 0, 0.45);
+}

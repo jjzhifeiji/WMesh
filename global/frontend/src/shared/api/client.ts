@@ -8,6 +8,7 @@ export class ApiError extends Error {
     readonly status: number,
     readonly code: string,
     message: string,
+    readonly data?: unknown, // 错误回包正文；个别接口在错误码之外还带明细
   ) {
     super(message);
     this.name = "ApiError";
@@ -60,7 +61,7 @@ export async function request<T>(path: string, init: RequestInitLite = {}): Prom
   if (!res.ok) {
     const code = (data as { error?: string } | undefined)?.error ?? (res.statusText.toLowerCase() || "request failed");
     if (res.status === 401 && token) session.clear();
-    throw new ApiError(res.status, code, translateError(code));
+    throw new ApiError(res.status, code, translateError(code), data);
   }
   return data as T;
 }
@@ -78,7 +79,7 @@ function parseApiBody(status: number, text: string, token: string | null): unkno
   if (status >= 200 && status < 300) return data;
   const code = (data as { error?: string } | undefined)?.error ?? "request failed";
   if (status === 401 && token) session.clear();
-  throw new ApiError(status, code, translateError(code));
+  throw new ApiError(status, code, translateError(code), data);
 }
 
 // 带上传进度的表单；大包才走这条，普通 JSON 仍用 request。

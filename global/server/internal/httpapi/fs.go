@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"errors"
 	"net/http"
 
 	"github.com/google/uuid"
@@ -27,6 +28,18 @@ type fsMoveReq struct {
 	ParentID string `json:"parentId"` // 新父文件夹
 }
 
+// 批量删除要删的目录节点。
+type fsBatchDeleteReq struct {
+	NodeIDs []string `json:"nodeIds"` // 要删的节点身份；文件夹连同里面的一起删
+}
+
+// 批量删除整体被拒时的回包：错误码之外带上占用项。
+type fsBlockedBody struct {
+	Error    string              `json:"error"`    // 英文业务错误，前端再译
+	Blockers []service.FSBlocker `json:"blockers"` // 删不了的文件和占着它的工程，只带前一批
+	Total    int                 `json:"total"`    // 占用项总数
+}
+
 // 挂平台级目录树。
 func (h *Handler) mountFS(mux *http.ServeMux) {
 	// 列出平台级目录，不含正文。
@@ -41,6 +54,8 @@ func (h *Handler) mountFS(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/fs/{nodeId}/delete", h.deleteFSNode)
 	// 复制到目标目录，原件保持不动。
 	mux.HandleFunc("POST /v1/fs/{nodeId}/copy", h.copyFSNode)
+	// 批量删除，整批预检，有一个删不了就一个都不删。
+	mux.HandleFunc("POST /v1/fs/batch-delete", h.deleteFSNodes)
 	// 经通道拉该厂目录，不含正文。
 	mux.HandleFunc("GET /v1/factories/{id}/fs", h.listFactoryFS)
 }
@@ -169,6 +184,55 @@ func (h *Handler) deleteFSNode(w http.ResponseWriter, r *http.Request) {
 	}
 	// 删除节点，文件则连资产一起删。
 	if err := h.svc.Assets.DeleteFSNode(r.Context(), bearer(r), nodeID); err != nil {
+		// 按业务错误回写，内部细节不出网。
+		writeErr(w, err)
+		return
+	}
+	// 把结果交回调用方。
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+// 批量删文件夹或文件；有文件仍被工程占着就整批拒绝并带回占用项。
+func (h *Handler) deleteFSNodes(w http.ResponseWriter, r *http.Request) {
+	// 接住请求体，解析失败再拒绝。
+	var req fsBatchDeleteReq
+	// 未知字段或坏 JSON 按坏请求拒绝。
+	if err := decodeJSON(r, &req); err != nil {
+		// 把不合法的原因回给调用方。
+		writeBadRequest(w, err)
+		return
+	}
+	// 一个都没给或给得太多，按坏请求拒绝。
+	if len(req.NodeIDs) == 0 || len(req.NodeIDs) > service.MaxFSBatch {
+		// 把不合法的原因回给调用方。
+		writeBadRequest(w, errBatchSize)
+		return
+	}
+	// 按数量先准备容器。
+	ids := make([]uuid.UUID, 0, len(req.NodeIDs))
+	// 逐个解析节点身份。
+	for _, raw := range req.NodeIDs {
+		// 解析稳定身份，格式不对就拒绝。
+		id, err := uuid.Parse(raw)
+		// 参数不合法就按坏请求拒绝。
+		if err != nil {
+			// 把不合法的原因回给调用方。
+			writeBadRequest(w, errInvalidID)
+			return
+		}
+		// 收进要删的这一批。
+		ids = append(ids, id)
+	}
+	// 整批删除，预检不过一个都不删。
+	if err := h.svc.Assets.DeleteFSNodes(r.Context(), bearer(r), ids); err != nil {
+		// 准备认出占用项。
+		var blocked *service.FSBlockedError
+		// 被工程占着就带上占用项回冲突。
+		if errors.As(err, &blocked) {
+			// 把占用项交回调用方。
+			writeJSON(w, http.StatusConflict, fsBlockedBody{Error: blocked.Error(), Blockers: blocked.Blockers, Total: blocked.Total})
+			return
+		}
 		// 按业务错误回写，内部细节不出网。
 		writeErr(w, err)
 		return

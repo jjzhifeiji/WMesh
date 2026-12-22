@@ -16,6 +16,7 @@ const zh: Record<string, string> = {
   "initial super admin already bound": "该厂已经下发过初始超管",
   "wan admin already exists": "WAN 只能有一名管理员",
   "invalid id": "标识格式不对",
+  "invalid batch size": "一次最多删 1000 项，请分批删",
   "invalid name": "名字不能为空，最多 64 个字",
   "name already exists in this folder": "这个文件夹里已有同名项",
   "org unit parent would create a cycle": "不能把文件夹移进自己的下级",

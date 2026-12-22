@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { http } from "@/shared/api/client";
+import { ApiError, http } from "@/shared/api/client";
 
 export type AssetKind = "process" | "project";
 export type AssetStatus = "draft" | "available" | "disabled";
@@ -108,6 +108,25 @@ export function useCopyFSNode() {
 
 export function useDeleteFSNode() {
   return useFSMutation((id: string) => http.post(`/v1/fs/${id}/delete`));
+}
+
+// 一次批量删除最多带的节点数，和服务端上限一致；文件夹里面的不算。
+export const FS_BATCH_MAX = 1000;
+
+// 批量删除被拒时带回的一个占用项：删不了的文件，和仍依赖它的工程名（只带前几个）。
+export type FSBlocker = { name: string; code: string; usedBy: string[] };
+
+// 批量删除：整批预检，有一个删不了就一个都不删。
+export function useDeleteFSNodes() {
+  return useFSMutation((ids: string[]) => http.post("/v1/fs/batch-delete", { nodeIds: ids }));
+}
+
+// 从批量删除的错误里取占用项；不是这类错误回 null。
+export function fsBlockedOf(err: unknown): { blockers: FSBlocker[]; total: number } | null {
+  if (!(err instanceof ApiError) || err.code !== "still referenced") return null;
+  const d = err.data as { blockers?: FSBlocker[]; total?: number } | undefined;
+  if (!d || !Array.isArray(d.blockers) || d.blockers.length === 0) return null;
+  return { blockers: d.blockers, total: d.total ?? d.blockers.length };
 }
 
 export const assetKeys = {

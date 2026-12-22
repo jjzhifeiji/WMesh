@@ -8,6 +8,7 @@ export class ApiError extends Error {
     readonly status: number,
     readonly code: string,
     message: string,
+    readonly data?: unknown, // 错误回包正文；个别接口在错误码之外还带明细
   ) {
     super(message);
     this.name = "ApiError";
@@ -54,7 +55,7 @@ export async function request<T>(path: string, init: RequestInitLite = {}): Prom
     const code = (data as { error?: string } | undefined)?.error ?? (res.statusText.toLowerCase() || "request failed");
     if (res.status === 401 && token) session.clear();
     if (res.status === 403 && token && (code === "factory is disabled" || code === "factory is retired")) session.clear();
-    throw new ApiError(res.status, code, translateError(code));
+    throw new ApiError(res.status, code, translateError(code), data);
   }
   return data as T;
 }

@@ -7,7 +7,10 @@ import { weldKindLabel, WELD_SINGLE } from "@/features/templates/projectKinds";
 import {
   useCopyFSNode,
   useCreateFSFolder,
+  fsBlockedOf,
+  FS_BATCH_MAX,
   useDeleteFSNode,
+  useDeleteFSNodes,
   useFS,
   useFactoryFS,
   useMoveFSNode,
@@ -88,6 +91,30 @@ export function innerCounts(nodes: FSNode[]) {
   for (const n of nodes) if (n.nodeKind === "folder") walk(n.id);
   return count;
 }
+
+/** 每个文件夹里面的文件数，含更深各层；批量删除的确认框拿它报数。 */
+function innerFileCounts(nodes: FSNode[]) {
+  const byParent = new Map<string, FSNode[]>();
+  for (const n of nodes) {
+    if (!n.parentId) continue;
+    const list = byParent.get(n.parentId);
+    if (list) list.push(n);
+    else byParent.set(n.parentId, [n]);
+  }
+  const count = new Map<string, number>();
+  const walk = (id: string): number => {
+    const cached = count.get(id);
+    if (cached != null) return cached;
+    let total = 0;
+    for (const kid of byParent.get(id) ?? []) total += kid.nodeKind === "folder" ? walk(kid.id) : 1;
+    count.set(id, total);
+    return total;
+  };
+  for (const n of nodes) if (n.nodeKind === "folder") walk(n.id);
+  return count;
+}
+
+const NO_SEL: ReadonlySet<string> = new Set();
 
 export function fsFolderPath(n: FSNode, byId: Map<string, FSNode>) {
   const parts: string[] = [];
@@ -254,8 +281,13 @@ export function ProcessExplorer({
   const move = useMoveFSNode();
   const copy = useCopyFSNode();
   const remove = useDeleteFSNode();
+  const removeMany = useDeleteFSNodes();
   const [pickedId, setPickedId] = useState<string | null>(null);
   const [listFocusId, setListFocusId] = useState<string | null>(null);
+  // 列表里选中的全部行；只选一行时和 listFocusId 是同一行，多选时 listFocusId 是最后点到的那行。
+  const [selIds, setSelIds] = useState<ReadonlySet<string>>(NO_SEL);
+  // Shift 连选的起点。
+  const anchorId = useRef<string | null>(null);
   const [clipId, setClipId] = useState<string | null>(null);
   const [expandedKeys, setExpandedKeys] = useState<string[]>([]);
   const expandInited = useRef(false);
@@ -282,8 +314,15 @@ export function ProcessExplorer({
     setExpandedKeys((keys) => [...new Set([...keys, ...ids])]);
   };
 
+  // 只选中这一行（或都不选），连选起点也落在它上面。
+  const selectOnly = (id: string | null) => {
+    setListFocusId(id);
+    setSelIds(id ? new Set([id]) : NO_SEL);
+    anchorId.current = id;
+  };
+
   const clearFile = () => {
-    setListFocusId(null);
+    selectOnly(null);
     onSelectFile(null);
   };
 
@@ -386,7 +425,7 @@ export function ProcessExplorer({
 
   const openHit = (n: FSNode) => {
     pickFile(n);
-    setListFocusId(n.id);
+    selectOnly(n.id);
   };
 
   // 单击列表行和方向键选中走同一套。
@@ -395,11 +434,53 @@ export function ProcessExplorer({
       openHit(n);
       return;
     }
-    setListFocusId(n.id);
+    selectOnly(n.id);
     if (n.nodeKind === "folder") {
       expandPath(n.id);
       onSelectFile(null);
     } else pickFile(n);
+  };
+
+  // 多选落定：只剩一行就照单选打开；否则只标记选中，不开详情。
+  const applySel = (ids: Set<string>, leadId: string) => {
+    if (ids.size === 1) {
+      const only = byId.get([...ids][0]);
+      if (only) {
+        const keep = anchorId.current;
+        focusRow(only);
+        anchorId.current = keep ?? only.id;
+        return;
+      }
+    }
+    setSelIds(ids);
+    setListFocusId(ids.has(leadId) ? leadId : ([...ids][0] ?? null));
+    onSelectFile(null);
+  };
+
+  // Ctrl 点：把这一行加进或移出选中。
+  const toggleRow = (n: FSNode) => {
+    const next = new Set(selIds);
+    if (next.has(n.id)) next.delete(n.id);
+    else next.add(n.id);
+    anchorId.current = n.id;
+    applySel(next, n.id);
+  };
+
+  // Shift 点或 Shift 加方向键：从连选起点一直选到这一行。
+  const rangeTo = (n: FSNode) => {
+    const from = shown.findIndex((x) => x.id === (anchorId.current ?? listFocusId));
+    const to = shown.findIndex((x) => x.id === n.id);
+    if (from < 0 || to < 0) {
+      focusRow(n);
+      return;
+    }
+    const [a, b] = from <= to ? [from, to] : [to, from];
+    applySel(new Set(shown.slice(a, b + 1).map((x) => x.id)), n.id);
+  };
+
+  const selectAll = () => {
+    if (!shown.length) return;
+    applySel(new Set(shown.map((x) => x.id)), listFocusId && selIds.has(listFocusId) ? listFocusId : shown[0].id);
   };
 
   // 换目录、换搜索后列表重排，选中行在列表里就滚到可见处。
@@ -419,6 +500,12 @@ export function ProcessExplorer({
   useEffect(() => {
     if (lostFocus) clearDetail();
   }, [lostFocus]);
+
+  // 选中的行只认当前列表里还在的；被删、被搬走或换了目录的在渲染时清掉。
+  const picked = useMemo(() => shown.filter((n) => selIds.has(n.id)), [shown, selIds]);
+  if (selIds.size !== picked.length) setSelIds(new Set(picked.map((n) => n.id)));
+  const multi = picked.length > 1;
+  const fileCounts = useMemo(() => innerFileCounts(nodes), [nodes]);
 
   const onErr = (err: unknown) => message.error(errorMessage(err));
   const allowFile = (n: FSNode) => Boolean((canCreateFile ?? writable)(n) && !readOnly);
@@ -463,6 +550,67 @@ export function ProcessExplorer({
             message.success("已删除");
             if (n.id === pickedId && n.parentId) setPickedId(n.parentId);
             if (n.id === listFocusId || n.nodeKind === "file") clearFile();
+          },
+        }),
+    });
+  };
+
+  // 批量删除被拒：有文件仍被工程依赖就点名是谁占着；其余错误照常提示。
+  const showDeleteError = (err: unknown) => {
+    const blocked = fsBlockedOf(err);
+    if (!blocked) {
+      onErr(err);
+      return;
+    }
+    modal.error({
+      title: `有 ${blocked.total} 个${noun}仍被工程依赖，一个都没删`,
+      width: 560,
+      content: (
+        <div className="fs-blockers">
+          {blocked.blockers.map((b) => (
+            <div key={`${b.code}/${b.name}`}>
+              「{b.name}」被 {b.usedBy.map((u) => `「${u}」`).join("、")}
+              {b.usedBy.length >= 5 ? " 等工程" : ""} 依赖
+            </div>
+          ))}
+          {blocked.total > blocked.blockers.length ? <div>…… 共 {blocked.total} 个，这里只列出前 {blocked.blockers.length} 个</div> : null}
+          <div className="fs-blockers-tip">先删掉这些工程，或去掉这几项再删。</div>
+        </div>
+      ),
+    });
+  };
+
+  // 删除选中的多项：没权限删的跳过并在确认框里说明；整批预检，有一个删不了就一个都不删。
+  const deleteMany = (list: FSNode[]) => {
+    const ok = list.filter((n) => n.parentId && canWrite(n));
+    const skipped = list.length - ok.length;
+    if (!ok.length) {
+      message.warning("选中的都不能删：只读内容或没有权限");
+      return;
+    }
+    if (ok.length > FS_BATCH_MAX) {
+      message.warning(`一次最多删 ${FS_BATCH_MAX} 项，请分批删`);
+      return;
+    }
+    const folders = ok.filter((n) => n.nodeKind === "folder");
+    const files = ok.length - folders.length + folders.reduce((sum, f) => sum + (fileCounts.get(f.id) ?? 0), 0);
+    modal.confirm({
+      title: `删除选中的 ${ok.length} 项？`,
+      content: (
+        <div>
+          <div>{folders.length ? `共 ${folders.length} 个文件夹、${files} 个${noun}（含文件夹里的）` : `共 ${files} 个${noun}`}，删除后不能恢复。</div>
+          {noun === "工艺" ? <div>有工艺仍被工程依赖时，整批都不删。</div> : null}
+          {skipped ? <div>另有 {skipped} 项不能删（只读或没有权限），会跳过。</div> : null}
+        </div>
+      ),
+      okText: "删除",
+      okButtonProps: { danger: true },
+      onOk: () =>
+        removeMany.mutate(ok.map((n) => n.id), {
+          onError: showDeleteError,
+          onSuccess: () => {
+            message.success(`已删除 ${ok.length} 项`);
+            clearFile();
           },
         }),
     });
@@ -618,10 +766,33 @@ export function ProcessExplorer({
     return n.nodeKind === "file" ? fileMenu(n) : folderMenu(n);
   };
 
+  // 多选时的右键菜单：这一步只有删除，移动和复制仍是单个的操作。
+  const multiMenu = (): MenuProps["items"] => [
+    {
+      key: "delete-many",
+      label: `删除选中的 ${picked.length} 项`,
+      danger: true,
+      disabled: !picked.some((n) => n.parentId && canWrite(n)),
+      onClick: () => deleteMany(picked),
+    },
+  ];
+
   const openListMenu = (e: MouseEvent) => {
     const hit = (e.target as HTMLElement).closest("[data-fs-id]");
-    const id = hit?.getAttribute("data-fs-id") ?? current?.id ?? null;
-    flushSync(() => setListMenu(menuOf(id ? (byId.get(id) ?? null) : current)));
+    const hitId = hit?.getAttribute("data-fs-id") ?? null;
+    // 在选中的多行上右键，菜单对这一批生效；在别的行上右键就改成只选那一行。
+    if (multi && hitId && selIds.has(hitId)) {
+      flushSync(() => setListMenu(multiMenu()));
+      return;
+    }
+    const id = hitId ?? current?.id ?? null;
+    flushSync(() => {
+      if (multi && hitId) {
+        selectOnly(hitId);
+        onSelectFile(null);
+      }
+      setListMenu(menuOf(id ? (byId.get(id) ?? null) : current));
+    });
   };
 
   const openTreeMenu = (e: MouseEvent) => {
@@ -638,8 +809,13 @@ export function ProcessExplorer({
   const onExplorerKey = (e: KeyboardEvent<HTMLDivElement>) => {
     if ((e.target as HTMLElement).closest("input, textarea, .fs-detail")) return;
     const focus = (listFocusId && byId.get(listFocusId)) || null;
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a") {
+      e.preventDefault();
+      selectAll();
+      return;
+    }
     if (allowClip && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "c") {
-      if (focus && canCopyNode(focus)) {
+      if (!multi && focus && canCopyNode(focus)) {
         e.preventDefault();
         copyNode(focus);
       }
@@ -659,7 +835,9 @@ export function ProcessExplorer({
       e.preventDefault();
       const at = focus ? shown.findIndex((n) => n.id === focus.id) : -1;
       const next = at < 0 ? (step < 0 ? shown.length - 1 : 0) : Math.min(shown.length - 1, Math.max(0, at + step));
-      focusRow(shown[next]);
+      // 按住 Shift 走方向键是连选，和资源管理器一样。
+      if (e.shiftKey) rangeTo(shown[next]);
+      else focusRow(shown[next]);
       return;
     }
     if (((e.key === "Backspace" && !e.altKey) || (e.altKey && e.key === "ArrowUp")) && current?.parentId) {
@@ -667,16 +845,21 @@ export function ProcessExplorer({
       pickFolder(current.parentId);
       return;
     }
-    if (e.key === "Enter" && focus) {
+    if (e.key === "Enter" && focus && !multi) {
       e.preventDefault();
       if (searching) openHit(focus);
       else if (focus.nodeKind === "folder") pickFolder(focus.id);
       else pickFile(focus);
       return;
     }
-    if (e.key === "F2" && focus?.nodeKind === "folder" && focus.parentId && canWrite(focus)) {
+    if (e.key === "F2" && !multi && focus?.nodeKind === "folder" && focus.parentId && canWrite(focus)) {
       e.preventDefault();
       renameFolder(focus);
+      return;
+    }
+    if (e.key === "Delete" && multi) {
+      e.preventDefault();
+      deleteMany(picked);
       return;
     }
     if (e.key === "Delete" && focus?.parentId && canWrite(focus)) {
@@ -810,6 +993,11 @@ export function ProcessExplorer({
       <div className="fs-col fs-list">
         <div className="fs-col-head">
           <Typography.Text strong>文件列表</Typography.Text>
+          {multi ? (
+            <Typography.Text type="secondary" style={{ marginLeft: 8 }}>
+              已选 {picked.length} 项
+            </Typography.Text>
+          ) : null}
           {searching ? (
             <div className="fs-crumbs">
               <span className="fs-crumb-sep">搜索结果 {hits.length} 项</span>
@@ -858,8 +1046,9 @@ export function ProcessExplorer({
                   key={n.id}
                   type="button"
                   data-fs-id={n.id}
-                  draggable={Boolean(!searching && n.parentId && canWrite(n))}
-                  className={`fs-row${n.id === listFocusId || (n.assetId && n.assetId === selectedAssetId) ? " is-on" : ""}${overId === n.id && n.nodeKind === "folder" ? " is-drop" : ""}${dragId === n.id ? " is-drag" : ""}${!searching && n.parentId && canWrite(n) ? " is-grab" : ""}`}
+                  draggable={Boolean(!multi && !searching && n.parentId && canWrite(n))}
+                  aria-selected={selIds.has(n.id)}
+                  className={`fs-row${(multi ? selIds.has(n.id) : n.id === listFocusId || (n.assetId && n.assetId === selectedAssetId)) ? " is-on" : ""}${multi && selIds.has(n.id) ? " is-multi" : ""}${overId === n.id && n.nodeKind === "folder" ? " is-drop" : ""}${dragId === n.id ? " is-drag" : ""}${!multi && !searching && n.parentId && canWrite(n) ? " is-grab" : ""}`}
                   onDragStart={(e) => beginDrag(n, e)}
                   onDragOver={(e) => {
                     if (!searching && n.nodeKind === "folder") hoverDest(n, e);
@@ -867,9 +1056,11 @@ export function ProcessExplorer({
                   onDrop={(e) => {
                     if (!searching && n.nodeKind === "folder") dropInto(n, e);
                   }}
-                  onClick={() => {
+                  onClick={(e) => {
                     if (didDrag.current) return;
-                    focusRow(n);
+                    if (e.shiftKey) rangeTo(n);
+                    else if (e.ctrlKey || e.metaKey) toggleRow(n);
+                    else focusRow(n);
                   }}
                   onDoubleClick={() => {
                     if (didDrag.current) return;
@@ -900,7 +1091,11 @@ export function ProcessExplorer({
         <div className="fs-col-head">
           <Typography.Text strong>文件详情</Typography.Text>
         </div>
-        <div className="fs-detail-body">{detail}</div>
+        <div className="fs-detail-body">
+          {multi ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={`已选 ${picked.length} 项，按 Delete 或右键删除`} /> : null}
+          {/* 多选时只是藏起详情，不卸载，没保存的编辑内容还在。 */}
+          <div style={multi ? { display: "none" } : { display: "contents" }}>{detail}</div>
+        </div>
       </div>
     </div>
   );

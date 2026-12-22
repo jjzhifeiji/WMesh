@@ -476,6 +476,23 @@ func assetReferencedTx(db *gorm.DB, assetID uuid.UUID) (bool, error) {
 	return n > 0, nil
 }
 
+// AssetReferrerNames 列出 deps 仍钉着这条的工程名，按名字排，最多 limit 个；批量删除被拒时拿来告诉人是谁占着。
+func (s *Store) AssetReferrerNames(ctx context.Context, assetID uuid.UUID, limit int) ([]string, error) {
+	// 编成包含条件，和查有没有被引用同一口径。
+	raw, err := json.Marshal([]map[string]string{{"id": assetID.String()}})
+	// 编不成条件就停，不能拿空条件去查。
+	if err != nil {
+		return nil, err
+	}
+	// 准备接住工程名。
+	var names []string
+	// 只取名字，按名字排好，查失败就交回错误。
+	if err := s.db.WithContext(ctx).Model(&governedAssetRow{}).Where("deps @> ?", raw).Order("name").Limit(limit).Pluck("name", &names).Error; err != nil {
+		return nil, err
+	}
+	return names, nil
+}
+
 // guardProcessWeldKindTx 工艺要换作业类型时排他锁住本行，再在事务里复查有没有工程钉着它。
 // 和绑依赖的共享锁互斥：先绑的提交后这里看得到引用，后绑的等这里提交后读到新类型。
 func guardProcessWeldKindTx(tx *gorm.DB, row governedAssetRow, weldKind string) error {
