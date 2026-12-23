@@ -383,6 +383,14 @@ pack_apk() {
   mkdir -p "$OUT"
   dest="${OUT}/client_apk-v${code}-${name}.apk"
   cp "$apk" "$dest"
+  # 正式包开了混淆：同版本的映射文件留一份在包旁边，崩溃事件里的类名、方法名靠它还原。发布脚本只认 .json 和它指的包，不会把它传上去。
+  mapping="${root}/app/build/outputs/mapping/release/mapping.txt"
+  if [[ -f "$mapping" ]]; then
+    cp "$mapping" "${OUT}/client_apk-v${code}-${name}.mapping.txt"
+    echo ">> 混淆映射 ${OUT}/client_apk-v${code}-${name}.mapping.txt"
+  else
+    echo ">> 没找到混淆映射（${mapping}），这一版的崩溃栈还原不了"
+  fi
   digest="$(sha256_file "$dest")"
   meta="$(write_meta "$dest" "client_apk" "$code" "$name" "$digest")"
   echo ">> $(ls -lh "$dest" | awk '{print $5}')  sha256=${digest}"
