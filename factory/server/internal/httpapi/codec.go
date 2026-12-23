@@ -26,6 +26,7 @@ var errBodyTooLarge = errors.New("request body too large") // 正文超过本入
 const (
 	maxJSONBody     = 1 << 20  // 普通接口一兆，最大单份工程约 67KB
 	maxBulkJSONBody = 32 << 20 // 焊事实和旧文件导入，验过令牌才按此读
+	maxPadEventBody = 4 << 20  // 示教器使用事件，验过令牌才按此读
 )
 
 // 错误回包，只放可以展示给调用方的原因。
@@ -41,6 +42,18 @@ func decodeJSON(r *http.Request, dst any) error {
 
 // 按给定上限解码 JSON，拒绝未知字段；超限交回 MaxBytesError。
 func decodeJSONLimit(r *http.Request, dst any, limit int64) error {
+	// 多出来的字段直接拒绝，避免悄悄忽略。
+	return decodeJSONWith(r, dst, limit, true)
+}
+
+// 按给定上限解码 JSON，多出来的字段略过；给新旧版本要互通的入口用。
+func decodeJSONLoose(r *http.Request, dst any, limit int64) error {
+	// 新版示教器多带的字段，老厂端略过照收。
+	return decodeJSONWith(r, dst, limit, false)
+}
+
+// 限住正文大小再解码；strict 为真时拒绝未知字段。
+func decodeJSONWith(r *http.Request, dst any, limit int64, strict bool) error {
 	// 读完就关闭正文，避免连接一直被占。
 	defer r.Body.Close()
 	// 声明长度已超上限就一字节不读，直接拒绝。
@@ -49,8 +62,11 @@ func decodeJSONLimit(r *http.Request, dst any, limit int64) error {
 	}
 	// 按文本对象读取正文，读到上限就停。
 	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, limit))
-	// 多出来的字段直接拒绝，避免悄悄忽略。
-	dec.DisallowUnknownFields()
+	// 严格的入口才拒绝未知字段。
+	if strict {
+		// 多出来的字段直接拒绝，避免悄悄忽略。
+		dec.DisallowUnknownFields()
+	}
 	// 解进目标，失败就把原因交回调用方。
 	return dec.Decode(dst)
 }

@@ -2,6 +2,7 @@ package domain
 
 import (
 	"errors"
+	"strings"
 
 	"github.com/jackc/pgx/v5/pgconn"
 )
@@ -39,4 +40,17 @@ func IsForeignKeyViolation(err error) bool {
 	var pg *pgconn.PgError
 	// 交回收成具体那一种错误的结果。
 	return errors.As(err, &pg) && pg.Code == "23503"
+}
+
+// IsDataError 判断是不是这份数据本身库不收，即格式越界或约束不过。
+// 这类错误重试也没用；连接中断、锁等待等临时故障不算。
+func IsDataError(err error) bool {
+	// 准备承接数据库错误，好对照错误码。
+	var pg *pgconn.PgError
+	// 不是数据库报的错就不是数据问题。
+	if !errors.As(err, &pg) {
+		return false
+	}
+	// 错误码 22 开头是数据异常，23 开头是约束不过。
+	return strings.HasPrefix(pg.Code, "22") || strings.HasPrefix(pg.Code, "23")
 }

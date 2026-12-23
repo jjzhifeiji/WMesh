@@ -73,6 +73,10 @@ type (
 	WeldProcessUse = store.WeldProcessUse // 一次焊接用到的一条工艺
 	WeldTotals     = store.WeldTotals     // 焊长和时长的合计
 
+	PadEvent       = store.PadEvent       // 一条示教器使用事件
+	PadEventFilter = store.PadEventFilter // 事件统计和明细共用的查询窗
+	PadDetailMatch = store.PadDetailMatch // 一条补充内容过滤
+
 	SoftwareReplica = store.SoftwareReplica // 厂端收到的软件包副本
 	WANTrust        = store.WANTrust        // 本厂信任广域侧的材料
 )
