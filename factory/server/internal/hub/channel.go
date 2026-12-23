@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"wmesh/factory/internal/platform/applog"
 	"wmesh/factory/internal/platform/domain"
 	"wmesh/factory/internal/platform/provision"
 	"wmesh/factory/internal/service"
@@ -197,7 +198,7 @@ func (h *Hub) holdChannel(ctx context.Context, factoryID uuid.UUID) {
 		// 这次拨号失败就记下来，然后按退避再试。
 		if err != nil {
 			// 记下通道掉了，外层会按退避再拨。
-			slog.Warn("wan channel dropped", "factory", factoryID, "err", err)
+			applog.Repeat("wan-channel:"+factoryID.String(), "wan channel dropped", err, "factory", factoryID)
 		}
 		// 连稳超过十秒就把退避收回，下次尽快重拨。
 		if time.Since(started) > 10*time.Second {
@@ -214,15 +215,12 @@ func (h *Hub) holdChannel(ctx context.Context, factoryID uuid.UUID) {
 		}
 		// 未授权就拉长退避，避免无效签名打满平台。
 		if errors.Is(err, domain.ErrUnauthorized) {
-			// 未授权改等半分钟再拨。
-			wait = 30 * time.Second
+			// 未授权从半分钟起每次翻倍，封顶十分钟：厂钥不对时不必半分钟打一次平台。
+			wait = min(max(wait*2, 30*time.Second), 10*time.Minute)
 			continue
 		}
-		// 退避封顶半分钟，避免断线后越等越久。
-		if wait < 30*time.Second {
-			// 这次失败就把等待加倍，但不超过半分钟。
-			wait *= 2
-		}
+		// 别的失败把等待加倍，封顶半分钟，避免断线后越等越久。
+		wait = min(wait*2, 30*time.Second)
 	}
 }
 
@@ -334,7 +332,7 @@ func (h *Hub) leaseMaterial(ctx context.Context, factoryID uuid.UUID) (*service.
 			}
 		}
 		// 记下这次没取齐，退避后再取。
-		slog.Warn("prepare content lease", "factory", factoryID, "err", err)
+		applog.Repeat("lease-material:"+factoryID.String(), "prepare content lease", err, "factory", factoryID)
 		// 等到取消或退避结束。
 		select {
 		// 取消了就不再取。

@@ -3,12 +3,12 @@ package wanchannel
 import (
 	"context"
 	"errors"
-	"log/slog"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 
+	"wmesh/factory/internal/platform/applog"
 	"wmesh/factory/internal/platform/domain"
 )
 
@@ -54,7 +54,7 @@ func KeepLease(ctx context.Context, wanHTTP string, factoryID uuid.UUID, priv []
 			// 这次按当前退避时长等。
 			delay = wait
 			// 记下续租失败和下次等待，便于排查弱网。
-			slog.Warn("renew content lease failed, will retry", "factory", factoryID, "wait", delay, "err", err)
+			applog.Repeat("lease-renew:"+factoryID.String(), "renew content lease failed, will retry", err, "factory", factoryID, "wait", delay)
 			// 下一次等待翻倍，弱网下不打满平台。
 			wait = min(wait*2, retryCap)
 		} else { // 领到并落地就把退避收回起步。

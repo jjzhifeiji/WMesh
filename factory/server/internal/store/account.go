@@ -197,12 +197,17 @@ func (s *Store) RenamePerson(ctx context.Context, personID uuid.UUID, displayNam
 	return nil
 }
 
+// sessionKeepExpired 是过期会话还留多久再清：留一段方便分清「过期」和「没有这个会话」。
+const sessionKeepExpired = 7 * 24 * time.Hour
+
 // CreateSession 写入厂内会话；库里只存令牌哈希。
 func (s *Store) CreateSession(ctx context.Context, personID uuid.UUID, tokenHash string, expiresAt time.Time) (Session, error) {
 	// 人必须已经在本厂，否则不继续写。
 	if err := s.assertPersonExists(ctx, personID); err != nil {
 		return Session{}, err
 	}
+	// 顺手清掉过期已满七天的会话，表不会一直涨；清不掉不挡登录。
+	_ = s.db.WithContext(ctx).Where("expires_at < ?", time.Now().UTC().Add(-sessionKeepExpired)).Delete(&Session{}).Error
 	// 组装管理端会话，库里只留令牌哈希。
 	row := Session{
 		ID:        id.New(),
@@ -229,6 +234,8 @@ func (s *Store) CreateAppSession(ctx context.Context, personID uuid.UUID, tokenH
 	if err := s.assertPersonExists(ctx, personID); err != nil {
 		return Session{}, err
 	}
+	// 顺手清掉过期已满七天的会话，表不会一直涨；清不掉不挡登录。
+	_ = s.db.WithContext(ctx).Where("expires_at < ?", time.Now().UTC().Add(-sessionKeepExpired)).Delete(&Session{}).Error
 	// 组装示教器会话，在线名册按这种算。
 	row := Session{
 		ID:        id.New(),

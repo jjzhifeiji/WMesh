@@ -500,9 +500,14 @@ run_prune() {
 }
 
 # 镜像清单和清镜像失败不得打死 updater。
+# 清单一分钟重写一次：每轮都问 docker 会让宿主的 dockerd 一直忙；清镜像和换包之后另有即时重写。
 tick_images() {
   set +e
-  write_images
+  if [ "${img_wait:-0}" -le 0 ]; then
+    write_images
+    img_wait=30
+  fi
+  img_wait=$((img_wait - 1))
   if [ -f "$DIR/prune.req" ] && ! applying; then
     run_prune
     write_images

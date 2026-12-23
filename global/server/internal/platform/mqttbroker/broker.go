@@ -17,6 +17,7 @@ import (
 	"github.com/mochi-mqtt/server/v2/listeners"
 	"github.com/mochi-mqtt/server/v2/packets"
 
+	"wmesh/global/internal/platform/applog"
 	"wmesh/global/internal/platform/nodekey"
 )
 
@@ -405,13 +406,13 @@ func (h *factoryHook) OnConnectAuthenticate(cl *mqtt.Client, pk packets.Packet) 
 	// 密码格式不对就拒绝，并留下原因。
 	if err != nil {
 		// 记下是哪一厂，口令原文不进日志。
-		slog.Warn("factory mqtt auth failed", "factory", fid, "err", err)
+		applog.Repeat("mqtt-auth:"+fid.String(), "factory mqtt auth failed", err, "factory", fid)
 		return false
 	}
 	// 交给应用服务验厂钥和时间窗。
 	if err := h.broker.hooks.Auth(fid, unix, sig); err != nil {
 		// 验失败留下原因，不把签名打出来。
-		slog.Warn("factory mqtt auth failed", "factory", fid, "err", err)
+		applog.Repeat("mqtt-auth:"+fid.String(), "factory mqtt auth failed", err, "factory", fid)
 		return false
 	}
 	return true

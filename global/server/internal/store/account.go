@@ -56,8 +56,13 @@ func (s *Store) CreateAdmin(ctx context.Context, loginName, passwordHash string)
 	return row, nil
 }
 
+// sessionKeepExpired 是过期会话还留多久再清：留一段方便分清「过期」和「没有这个会话」。
+const sessionKeepExpired = 7 * 24 * time.Hour
+
 // CreateSession 写入 WAN 会话；库里只存令牌哈希。
 func (s *Store) CreateSession(ctx context.Context, adminID uuid.UUID, tokenHash string, expiresAt time.Time) (Session, error) {
+	// 顺手清掉过期已满七天的会话，表不会一直涨；清不掉不挡登录。
+	_ = s.db.WithContext(ctx).Where("expires_at < ?", time.Now().UTC().Add(-sessionKeepExpired)).Delete(&Session{}).Error
 	// 组好会话这一行，库里只放令牌哈希。
 	row := Session{
 		ID:        id.New(),

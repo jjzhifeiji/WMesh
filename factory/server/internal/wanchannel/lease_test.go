@@ -397,8 +397,8 @@ func TestKeepLeaseBacksOffOnFailure(t *testing.T) {
 			t.Fatalf("gap %d = %v, want >= %v", i, gap, floor)
 		}
 	}
-	// 四次失败都要留告警，便于排查弱网。
-	if n := warns.count("renew content lease failed"); n != 4 {
+	// 四次同样的失败只留三条：头两条告警、第三条升错误级，第四条在间隔内压下不再刷。
+	if n := warns.count("renew content lease failed"); n != 3 {
 		// 告警条数不对就停测。
 		t.Fatalf("renew warns %d", n)
 	}

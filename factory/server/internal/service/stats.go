@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"wmesh/factory/internal/platform/applog"
 	"wmesh/factory/internal/platform/audit"
 	"wmesh/factory/internal/platform/domain"
 	"wmesh/factory/internal/store"
@@ -783,11 +784,11 @@ func (s *Stats) RunWANPush(ctx context.Context) {
 			// 业务拒绝、没有钥或厂已注销，重试也没用
 			if !retry {
 				// 只记一次告警，等下一个信号再推
-				slog.Warn("push weld summaries rejected", "factory", s.store.FactoryID(), "err", err)
+				applog.Repeat("weld-push-rejected:"+s.store.FactoryID().String(), "push weld summaries rejected", err, "factory", s.store.FactoryID())
 				break
 			}
 			// 记下这次没推上，退避后再推
-			slog.Warn("push weld summaries, will retry", "factory", s.store.FactoryID(), "wait", wait, "err", err)
+			applog.Repeat("weld-push-retry:"+s.store.FactoryID().String(), "push weld summaries, will retry", err, "factory", s.store.FactoryID(), "wait", wait)
 			// 等到退避结束或取消
 			select {
 			// 取消了就退出，不再重试

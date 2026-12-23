@@ -17,6 +17,7 @@ import (
 	mqtt "github.com/eclipse/paho.mqtt.golang"
 	"github.com/google/uuid"
 
+	"wmesh/factory/internal/platform/applog"
 	"wmesh/factory/internal/platform/domain"
 	"wmesh/factory/internal/platform/nodekey"
 	"wmesh/factory/internal/platform/release"
@@ -115,7 +116,7 @@ func Hold(ctx context.Context, mqttURL, wanHTTP string, factoryID uuid.UUID, pri
 		// 被拒时带上当前时差，运维能分清是钟偏还是厂钥不对。
 		if errors.Is(err, domain.ErrUnauthorized) {
 			// 记下被拒和时差，错误照旧交回外层退避。
-			slog.Warn("wan mqtt connect unauthorized", "factory", factoryID, "skewSeconds", clockSkew.Load())
+			applog.Repeat("wan-mqtt-unauth:"+factoryID.String(), "wan mqtt connect unauthorized", err, "factory", factoryID, "skewSeconds", clockSkew.Load())
 		} else { // 别的失败先记下原始原因，证书配错时运维能看到。
 			// 超时没有原因时记为空，照样能和证书错误分开。
 			slog.Warn("wan mqtt connect failed", "factory", factoryID, "broker", broker, "err", tok.Error())

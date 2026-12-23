@@ -17,6 +17,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 
+	"wmesh/factory/internal/platform/applog"
 	"wmesh/factory/internal/platform/blob"
 	"wmesh/factory/internal/platform/domain"
 	"wmesh/factory/internal/platform/migrate"
@@ -373,7 +374,7 @@ func (h *Hub) openFailed(factoryID uuid.UUID, err error) error {
 	// 记下这次失败，退避期内直接交回它。
 	h.failed[factoryID] = &openFailure{err: err, at: now, wait: wait, retry: now.Add(wait)}
 	// 原错误只进日志，探活只报文件名或大类。
-	slog.Warn("open factory db failed, will retry", "factory", factoryID, "wait", wait, "err", err)
+	applog.Repeat("open-db:"+factoryID.String(), "open factory db failed, will retry", err, "factory", factoryID, "wait", wait)
 	return err
 }
 

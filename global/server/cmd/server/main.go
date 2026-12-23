@@ -14,7 +14,6 @@ import (
 
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
 
 	"github.com/google/uuid"
 
@@ -63,7 +62,7 @@ func run(ctx context.Context, log *slog.Logger) error {
 	defer stop()
 
 	// 打开平台库，打不开就不要对外服务。
-	db, err := gorm.Open(postgres.Open(cfg.DSN), &gorm.Config{Logger: logger.Default.LogMode(logger.Warn)})
+	db, err := gorm.Open(postgres.Open(cfg.DSN), &gorm.Config{Logger: applog.GormLogger()})
 	// 平台库打不开就停机，名录不能对外。
 	if err != nil {
 		// 把开库失败交回启动方，进程就此退出。
