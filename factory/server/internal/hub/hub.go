@@ -391,6 +391,7 @@ type FactorySchema struct {
 }
 
 // FactoryFailure 一家打开失败的厂；只给失败的迁移文件或大类原因，不带库原文。
+// 换包脚本按 factoryId、reason、failedAt 的原文先后判断新版迁没迁成，改字段名或顺序要连 updater/apply.sh 一起改。
 type FactoryFailure struct {
 	FactoryID uuid.UUID `json:"factoryId"`      // 工厂稳定身份
 	Reason    string    `json:"reason"`         // migrate=迁移没做完；open=建库或连库失败

@@ -1,5 +1,6 @@
 // 采本 compose 项目里打了 observe=true 的容器，并收 Pad 的 Loki push，一并推到 LOKI_URL。
-// Loki 索引只留 product、service、level（统一大写 INFO/WARN/ERROR）。factory、client 进结构化元数据，其余业务字段留在正文里。
+// Loki 索引只留 product、service、level（统一大写 INFO/WARN/ERROR），示教器的日志再加 client（设备标识）按设备分流。
+// factory 和服务端日志的 client 进结构化元数据，其余业务字段留在正文里。
 
 discovery.docker "containers" {
 	host             = "unix:///var/run/docker.sock"
@@ -89,17 +90,40 @@ loki.process "apps" {
 		format = "RFC3339Nano"
 	}
 
-	// 厂、设备只进结构化元数据（不进索引）：服务端取 JSON 正文里的 factory/client，Pad 取推送时带的同名标签。
+	// 厂只进结构化元数据（不进索引）：服务端取 JSON 正文里的 factory，Pad 取推送时带的同名标签。
 	stage.structured_metadata {
 		values = {
 			msg     = "",
 			factory = "",
-			client  = "",
 		}
 	}
 
+	// 服务端日志的设备也只进结构化元数据，免得一个服务按设备拆出一堆流。
+	stage.match {
+		selector = `{service!="wmesh-pad"}`
+
+		stage.structured_metadata {
+			values = {
+				client = "",
+			}
+		}
+	}
+
+	// 示教器每台设备单独成流：离线攒下的日志晚推，时间比别的设备刚推的早，
+	// 挤在同一条流里会超出 Loki 每条流的乱序窗口（默认 1 小时）被拒收，而示教器收到 2xx 就删了本地的。
+	stage.match {
+		selector = `{service="wmesh-pad"}`
+
+		stage.labels {
+			values = {
+				client = "",
+			}
+		}
+	}
+
+	// client 只有示教器那段会打；服务端日志的在开头就摘掉了，留着它不会多出流。
 	stage.label_keep {
-		values = ["product", "service", "level"]
+		values = ["product", "service", "level", "client"]
 	}
 }
 

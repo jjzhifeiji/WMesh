@@ -72,6 +72,11 @@ func TestHealthzSchema(t *testing.T) {
 		// 原错误外露就停测。
 		t.Fatalf("healthz leaks db error: %s", body)
 	}
+	// 换包脚本（updater/apply.sh）没有 JSON 工具，按这段原文认迁移失败的厂；字段名或先后变了它就认不出来。
+	if !strings.Contains(body, `{"factoryId":"`+bad.String()+`","reason":"migrate","file":"0001_init.up.sql","failedAt":"`) {
+		// 把探活结果打出来。
+		t.Fatalf("updater cannot read failing: %s", body)
+	}
 	// 准备按结构读出 schema 一段。
 	var resp struct {
 		// 探活里的厂库结构一段。

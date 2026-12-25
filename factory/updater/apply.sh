@@ -1,5 +1,5 @@
 #!/bin/sh
-# 等确认落下的 app tar，docker load 后按本机架构只重建 app；没有对应架构或探活失败则切回 previous。
+# 等确认落下的 app tar，docker load 后按本机架构只重建 app；没有对应架构、探活失败或厂库迁移失败则切回 previous。
 # 周期写本机 app 镜像占用；清镜像无论成败都写结果，不挡在已落下的 pending 上。
 set -eu
 DIR="${WMESH_UPDATE_DIR:-/var/lib/wmesh/update}"
@@ -272,6 +272,76 @@ compose_up() {
   docker compose --env-file /work/.env -f "$COMPOSE" -p "$PROJECT" up -d --no-deps --no-build --force-recreate --wait --wait-timeout 90 "$SERVICE"
 }
 
+# 此刻在跑的 app 容器编号，没有就是空。
+app_container() {
+  docker compose --env-file /work/.env -f "$COMPOSE" -p "$PROJECT" ps -q "$SERVICE" 2>/dev/null | head -n 1
+}
+
+# 在 app 容器里问探活，和镜像自带的健康检查同一个地址；还没监听或库不通（503）都返回失败。
+app_healthz() {
+  docker exec "$(app_container)" wget -qO- -T 5 http://127.0.0.1:8080/healthz 2>/dev/null
+}
+
+# 从探活里挑出迁移失败的厂，每行一个「厂编号/失败时间」；建库、连库失败（reason 是 open）不算迁移失败。
+migrate_failures() {
+  printf '%s' "$1" | tr '{' '\n' | sed -n 's/^"factoryId":"\([^"]*\)","reason":"migrate".*"failedAt":"\([^"]*\)".*/\1\/\2/p'
+}
+
+# app 容器还在跑，而且换上后没退出重启过。
+app_alive() {
+  [ "$(docker inspect -f '{{.State.Running}} {{.RestartCount}}' "$(app_container)" 2>/dev/null || true)" = "true 0" ]
+}
+
+# compose 等超时，但在跑的确实是新镜像、也没重启过：多半还在迁库，可以接着等。
+app_starting() {
+  as_want=$(docker image inspect -f '{{.Id}}' "$APP_IMAGE" 2>/dev/null || true)
+  as_got=$(docker inspect -f '{{.Image}}' "$(app_container)" 2>/dev/null || true)
+  [ -n "$as_want" ] && [ "$as_got" = "$as_want" ] && app_alive
+}
+
+# 新版换上后等到能下结论：没有厂迁移失败就返回成功；否则打出英文原因并返回失败。
+# 探活状态码不看厂库迁移（一家迁不动不该拖垮别家），所以要自己读 schema.failing。
+# 新版先迁各厂库再开始监听，问不到就是还在迁或库暂时连不上，容器活着就接着等。
+# 第一次看到迁移失败不急着判：等锁超时、库刚断过 app 会自己重试好，同一家重试后仍失败才算。
+# 参数是旧版就迁不动的厂，不算新版的账，免得一家坏库让全站再也更新不了。
+# 最多等 6 分钟：盖过迁移等锁的 5 分钟上限，也给切回旧版留时间，页面满 12 分钟就报超时。
+check_schema() {
+  cs_old=" $1 "
+  cs_seen=" "
+  cs_end=$(($(date +%s) + 360))
+  while :; do
+    if cs_body=$(app_healthz); then
+      cs_wait=""
+      for cs_row in $(migrate_failures "$cs_body"); do
+        case "$cs_old" in
+          *" ${cs_row%%/*} "*) continue ;;
+        esac
+        cs_wait=1
+        case "$cs_seen" in
+          *" $cs_row "*) ;;
+          *" ${cs_row%%/*}/"*)
+            printf '%s' "schema migration failed"
+            return 1
+            ;;
+          *) cs_seen="$cs_seen$cs_row " ;;
+        esac
+      done
+      [ -n "$cs_wait" ] || return 0
+    elif ! app_alive; then
+      printf '%s' "health check failed"
+      return 1
+    fi
+    [ "$(date +%s)" -lt "$cs_end" ] || break
+    sleep 5
+  done
+  if [ "$cs_seen" != " " ]; then
+    printf '%s' "schema migration failed"
+  else
+    printf '%s' "health check failed"
+  fi
+  return 1
+}
+
 # app 的绑定挂载源落在 /work 下就不能换：这是 updater 里的路径，宿主机上没有，换完 app 会丢证书目录。
 # 只看 app 自己那段，updater 自己挂的 /work 不算；不安全就打出英文原因并返回失败。
 compose_safe() {
@@ -542,12 +612,20 @@ while true; do
         result false "$(printf 'no image for %s/%s' "$(engine_os)" "$(engine_arch)")"
       else
         mark_previous "$cur_id" "$img"
+        # 换之前先记下旧版就迁不动的厂；上次换到一半被打断时在跑的可能已是新版，它的失败不能当旧账。
+        old_bad=""
+        if [ "$cur_id" != "$(docker image inspect -f '{{.Id}}' "$img" 2>/dev/null || true)" ]; then
+          old_bad=$(migrate_failures "$(app_healthz || true)" | sed 's,/.*,,' | tr '\n' ' ')
+        fi
         docker tag "$img" "$APP_IMAGE" || true
-        if compose_up; then
+        if ! compose_up && ! app_starting; then
+          revert
+          result false "health check failed"
+        elif why=$(check_schema "$old_bad"); then
           result true
         else
           revert
-          result false "health check failed"
+          result false "${why:-health check failed}"
         fi
       fi
     else

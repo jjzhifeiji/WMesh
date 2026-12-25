@@ -17,6 +17,10 @@ services:
       WMESH_WAN_MQTT_URL: ${WMESH_WAN_MQTT_URL:-tcp://host.docker.internal:52183}
       # WAN 走 https/ssl 时用这份 CA 校验证书；空则用系统根证书
       WMESH_WAN_CA_FILE: ${WMESH_WAN_CA_FILE:-}
+      # 厂包自带 WAN CA 时自动改连 WAN 的 TLS 端口；WAN 没开 TLS 就设 off 退回明文，端口不是默认的再改后两个
+      WMESH_WAN_TLS: ${WMESH_WAN_TLS:-}
+      WMESH_WAN_HTTPS_PORT: ${WMESH_WAN_HTTPS_PORT:-52443}
+      WMESH_WAN_MQTTS_PORT: ${WMESH_WAN_MQTTS_PORT:-52883}
       WMESH_CLIENT_MQTT_ADDR: :1884
       WMESH_CLIENT_MQTT_URL: ${WMESH_CLIENT_MQTT_URL:-}
       WMESH_CLIENT_MQTT_PORT: ${CLIENT_MQTT_PORT:-52184}

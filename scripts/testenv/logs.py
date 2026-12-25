@@ -8,7 +8,7 @@
     scripts/testenv/logs.py check                            # 确认两端 alloy 只推本机 Loki、日志到了
     scripts/testenv/logs.py labels                           # 列服务、级别现有取值
 
-level 标签统一大写（INFO / WARN / ERROR），-l 不分大小写。厂、设备按结构化元数据 factory、client 筛。
+level 标签统一大写（INFO / WARN / ERROR），-l 不分大小写。厂按结构化元数据 factory 筛；设备按 client 筛，它在示教器日志里是流标签，在服务端日志里是结构化元数据，写法一样。
 """
 from __future__ import annotations
 
@@ -71,7 +71,7 @@ def logql_str(v: str) -> str:
 def build_query(services: list[str], levels: list[str], factory: str | None = None,
                 client: str | None = None, keywords: list[str] | None = None,
                 excludes: list[str] | None = None, regex: str | None = None) -> str:
-    """拼 LogQL：服务、级别走索引标签，厂、设备走结构化元数据，关键字逐个过滤（同时含）。"""
+    """拼 LogQL：服务、级别走索引标签；厂、设备放在行过滤后面，流标签和结构化元数据都筛得到；关键字逐个过滤（同时含）。"""
     sel = ['product="wmesh"']
     if len(services) == 1:
         sel.append(f"service={logql_str(services[0])}")
@@ -203,7 +203,7 @@ def cmd_query(argv: list[str]) -> int:
     ap.add_argument("-s", "--service", help="wan / factory / pad，逗号分隔多个，默认全部")
     ap.add_argument("-l", "--level", help="info / warn / error，逗号分隔多个，不分大小写")
     ap.add_argument("--factory", help="工厂 id（结构化元数据 factory）")
-    ap.add_argument("--client", help="示教器设备 id（结构化元数据 client）")
+    ap.add_argument("--client", help="示教器设备 id（示教器日志是流标签 client，服务端日志是结构化元数据 client）")
     ap.add_argument("-k", "--keyword", action="append", default=[], help="行里要含的字，可写多个（同时含）")
     ap.add_argument("-v", "--exclude", action="append", default=[], help="行里不能含的字，可写多个")
     ap.add_argument("-x", "--regex", help="行要匹配的正则（RE2）")
