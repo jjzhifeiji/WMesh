@@ -78,7 +78,7 @@ func TestWeldReportScopeAndPaging(t *testing.T) {
 		t.Fatalf("auditor direct: %+v %v", direct, err)
 	}
 	// 管理员按组织看报表，厂直属要单独一行。
-	byOrg, err := fac.ListWeldReport(ctx, audTok, "org", nil, nil, time.UTC)
+	byOrg, err := fac.ListWeldReport(ctx, audTok, "org", factory.WeldRunQuery{}, time.UTC)
 	// 四个组织行都在，第一行是最新的厂直属。
 	if err != nil || len(byOrg) != 4 || byOrg[0].OrgUnitID != nil || byOrg[0].LengthMM != 500 {
 		// 断言没通过就停，结果和这条用例的预期不一致。
@@ -115,7 +115,7 @@ func TestWeldReportScopeAndPaging(t *testing.T) {
 		t.Fatalf("operator runs: %+v %v", runs, err)
 	}
 	// 操作员看报表，也只有自己一行。
-	own, err := fac.ListWeldReport(ctx, opTok, "", nil, nil, time.UTC)
+	own, err := fac.ListWeldReport(ctx, opTok, "", factory.WeldRunQuery{}, time.UTC)
 	// 多出别人的行就停。
 	if err != nil || len(own) != 1 || own[0].PersonID == nil || *own[0].PersonID != opA {
 		// 断言没通过就停，结果和这条用例的预期不一致。
@@ -181,7 +181,7 @@ func TestWeldReportScopeAndPaging(t *testing.T) {
 	// 逐个维度看报表，超界值不该让查询报错。
 	for _, group := range []string{"", "person", "project", "org", "day"} {
 		// 拉这一维的报表。
-		rows, err := fac.ListWeldReport(ctx, saTok, group, nil, nil, time.UTC)
+		rows, err := fac.ListWeldReport(ctx, saTok, group, factory.WeldRunQuery{}, time.UTC)
 		// 报错或没有行就停。
 		if err != nil || len(rows) == 0 {
 			// 断言没通过就停，结果和这条用例的预期不一致。
@@ -202,7 +202,7 @@ func TestWeldReportScopeAndPaging(t *testing.T) {
 		}
 	}
 	// 按工程看，超界工程两次封顶，别的工程照实算。
-	byProj, err := fac.ListWeldReport(ctx, saTok, "project", nil, nil, time.UTC)
+	byProj, err := fac.ListWeldReport(ctx, saTok, "project", factory.WeldRunQuery{}, time.UTC)
 	// 不是超界工程在前两次、普通工程在后五次就停。
 	if err != nil || len(byProj) != 2 || byProj[0].ProjectName != "工程超界" || byProj[0].RunCount != 2 || byProj[1].RunCount != 5 || byProj[1].LengthMM != 1500 {
 		// 断言没通过就停，结果和这条用例的预期不一致。
@@ -256,6 +256,108 @@ func mustWeldPerson(t *testing.T, ctx context.Context, fac *factory.Service, saT
 		}
 	}
 	return p.ID
+}
+
+// 报表带人员和工程筛选：别的维度也只算命中的焊，操作员拿别人的编号来筛看不到别人的焊。
+func TestWeldReportPersonProjectFilter(t *testing.T) {
+	// 准备无取消的上下文。
+	ctx := context.Background()
+	// 开厂，焊事实走正常汇聚写入。
+	fac, _, saTok, _ := weldRawFactory(t, ctx)
+	// 两名操作员，互相看不到对方的焊。
+	opA := mustWeldPerson(t, ctx, fac, saTok, "op-fa", factory.RoleOperator, nil)
+	// 第二名操作员。
+	opB := mustWeldPerson(t, ctx, fac, saTok, "op-fb", factory.RoleOperator, nil)
+	// 两个工程身份。
+	projX, projY := id.New(), id.New()
+	// 固定起点，两天的焊好按日分开。
+	base := time.Date(2026, 9, 20, 8, 0, 0, 0, time.UTC)
+	// 造一条带工程的焊。
+	weld := func(who, proj uuid.UUID, name string, length int64, at time.Time) factory.WeldFact {
+		// 先按人造一条。
+		f := scopeWeld(who, length, at)
+		// 换成指定工程。
+		f.ProjectID, f.ProjectName = &proj, name
+		return f
+	}
+	// 没打开工程的一条。
+	loose := scopeWeld(opA, 7, base)
+	// 名字也空着，报表里显示成未关联工程。
+	loose.ProjectName = ""
+	// 有工程名没有工程身份的一条，也归在无工程里。
+	named := scopeWeld(opB, 9, base)
+	// 一次送上全部焊。
+	out, err := fac.FlushWeldFacts(ctx, saTok, []factory.WeldFact{
+		weld(opA, projX, "工程X", 100, base),
+		weld(opA, projY, "工程Y", 200, base.Add(24*time.Hour)),
+		weld(opB, projX, "工程X", 400, base.Add(24*time.Hour)),
+		loose,
+		named,
+	})
+	// 汇聚失败或有被拒的就停。
+	if err != nil || len(out.Accepted) != 5 {
+		// 断言没通过就停，结果和这条用例的预期不一致。
+		t.Fatalf("flush: %+v %v", out, err)
+	}
+	// 按维度和筛选取报表，交回行数和焊长合计。
+	report := func(tok, group string, q factory.WeldRunQuery) (int, int64) {
+		// 拉这一维的报表。
+		rows, err := fac.ListWeldReport(ctx, tok, group, q, time.UTC)
+		// 报错就停。
+		if err != nil {
+			// 断言没通过就停，结果和这条用例的预期不一致。
+			t.Fatalf("report %s: %v", group, err)
+		}
+		// 焊长合计从零加起。
+		var sum int64
+		// 逐行累加。
+		for _, r := range rows {
+			// 加上这一组。
+			sum += r.LengthMM
+		}
+		// 交回行数和焊长合计。
+		return len(rows), sum
+	}
+	// 逐种筛选核对行数和焊长。
+	for _, c := range []struct {
+		group string               // 报表维度
+		q     factory.WeldRunQuery // 筛选
+		rows  int                  // 应有行数
+		sum   int64                // 应有焊长合计
+	}{
+		{"project", factory.WeldRunQuery{PersonID: &opA}, 3, 307},
+		{"day", factory.WeldRunQuery{PersonID: &opA}, 2, 307},
+		{"person", factory.WeldRunQuery{ProjectID: &projX}, 2, 500},
+		{"day", factory.WeldRunQuery{ProjectID: &projX}, 2, 500},
+		{"day", factory.WeldRunQuery{PersonID: &opA, ProjectID: &projX}, 1, 100},
+		{"person", factory.WeldRunQuery{NoProject: true}, 2, 16},
+		{"project", factory.WeldRunQuery{NoProject: true}, 2, 16},
+	} {
+		// 超管能看全厂，只剩筛选在起作用。
+		if n, sum := report(saTok, c.group, c.q); n != c.rows || sum != c.sum {
+			// 断言没通过就停，结果和这条用例的预期不一致。
+			t.Fatalf("%s %+v: rows %d sum %d", c.group, c.q, n, sum)
+		}
+	}
+	// 统计卡和明细走下钻接口，无工程的条数和焊长要和分组表对得上。
+	runs, err := fac.ListWeldRuns(ctx, saTok, factory.WeldRunQuery{NoProject: true, Limit: 10})
+	// 少了有名字没身份的那条就停。
+	if err != nil || runs.Total != 2 || runs.LengthMM != 16 || len(runs.Items) != 2 {
+		// 断言没通过就停，结果和这条用例的预期不一致。
+		t.Fatalf("runs without project: %+v %v", runs, err)
+	}
+	// 操作员登录，只能看自己。
+	opTok := mustAdoptPassword(t, ctx, fac, "op-fa", "op-pass")
+	// 拿别人的编号来筛，一行都不该有。
+	if n, _ := report(opTok, "project", factory.WeldRunQuery{PersonID: &opB}); n != 0 {
+		// 断言没通过就停，结果和这条用例的预期不一致。
+		t.Fatalf("operator sees other person: %d", n)
+	}
+	// 按工程筛，也只有自己在这个工程里的焊。
+	if n, sum := report(opTok, "person", factory.WeldRunQuery{ProjectID: &projX}); n != 1 || sum != 100 {
+		// 断言没通过就停，结果和这条用例的预期不一致。
+		t.Fatalf("operator project: %d %d", n, sum)
+	}
 }
 
 // 造一条焊事实，只绑人；组织按人现在的所属组织算。

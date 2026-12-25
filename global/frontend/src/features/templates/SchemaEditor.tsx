@@ -254,6 +254,8 @@ function FieldEditor({
             size="small"
             mode="tags"
             value={opts}
+            // 开关只有是和否，改了选项就不再是布尔；要改成枚举先把类型换成文本。
+            disabled={field.type === "bool"}
             tokenSeparators={[","]}
             placeholder="输入后回车"
             onChange={(options: string[]) => onChange(withEnumOptions(field, options))}
@@ -301,7 +303,8 @@ function DefaultCell({ field, onChange }: { field: TemplateField; onChange: (f: 
         value={enumDefault(field)}
         options={opts.map((o) => ({ value: o, label: o }))}
         popupMatchSelectWidth={false}
-        onChange={(v: string) => onChange(withEnumOptions(field, opts, v))}
+        // 开关仍存布尔，不改成「否/是」文本枚举，否则示教器按布尔读会失败。
+        onChange={(v: string) => onChange(field.type === "bool" ? { ...field, default: v === "是" } : withEnumOptions(field, opts, v))}
       />
     );
   }

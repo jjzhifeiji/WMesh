@@ -10,7 +10,7 @@ import { PageHeader } from "@/shared/ui/PageHeader";
 import { QueryErrorAlert } from "@/shared/ui/QueryErrorAlert";
 import { useDirectory } from "@/features/factories/api";
 import { ContentEditor } from "@/features/templates/ContentFields";
-import { badContentJSON, collectProcessIds, projectContentSchema } from "@/features/templates/schema";
+import { badContentJSON, collectProcessIds, contentProblem, projectContentSchema } from "@/features/templates/schema";
 import { useProcessTemplates, useProjectTemplates, type ContentTemplate } from "@/features/templates/api";
 import { isWeldKind, newProcessContent, processKindLabel, processKindOptions, processSchemaOf, SEED_TPL_WELD, stampProcessText } from "@/features/templates/processKinds";
 import { projectTemplatesForWeld, sameWeldKind, weldKindLabel, WELD_KINDS, WELD_SINGLE } from "@/features/templates/projectKinds";
@@ -41,7 +41,7 @@ import {
 } from "./api";
 import { fsFolderOptions, ProcessExplorer } from "./ProcessExplorer";
 import { PromotePicker } from "./PromotePicker";
-import { badGapBands, emptyWeld, ProjectWeldEditor, type ProcessOption } from "./ProjectWeldEditor";
+import { badGapBands, badPoses, emptyWeld, ProjectWeldEditor, type ProcessOption } from "./ProjectWeldEditor";
 
 type CreateForm = { name: string; content: string; weldKind: string; processKind: string; copyable: boolean; parentId?: string };
 type MkdirForm = { parentId: string; name: string };
@@ -631,6 +631,11 @@ function AssetsBody({ kind }: { kind: AssetKind }) {
             const pk = values.processKind || SEED_TPL_WELD;
             const weld = isProcess && !isWeldKind(pk) ? WELD_SINGLE : values.weldKind || WELD_SINGLE;
             const content = isProcess ? stampProcessText(values.content, pk) : JSON.stringify([emptyWeld(weld, projectTpls.data ?? [], 0)]);
+            const bad = isProcess ? contentProblem(content, createSchema) : null;
+            if (bad) {
+              message.error(bad);
+              return;
+            }
             const input: CreateAssetInput = {
               kind,
               name: values.name,
@@ -1142,6 +1147,7 @@ function EditModal({
 }) {
   const { q, form, ready, failed } = useEditBody(row, base, onBaseContent);
   const confirmDiscard = useConfirmDiscard();
+  const { message } = App.useApp();
   const locked = row?.status === "disabled";
   const editWeld = Form.useWatch("weldKind", form) ?? base?.weldKind ?? WELD_SINGLE;
   const pending = row !== null && !ready;
@@ -1168,7 +1174,14 @@ function EditModal({
         onFinish={(values) => {
           // 基准没建好也没确认读失败时不提交，挡住回车。
           if (!base || (!ready && !failed)) return;
-          onSave(values.name, ready ? (values.content ?? "") : null, values.weldKind || base.weldKind).catch(() => undefined);
+          const content = values.content ?? "";
+          // 数值空着或填错在保存时拦下；不挂成表单规则，免得整块参数的输入框都标红。没改正文只改名的照常存。
+          const bad = ready && content !== base.content ? contentProblem(content, schema, base.content ?? "") : null;
+          if (bad) {
+            message.error(bad);
+            return;
+          }
+          onSave(values.name, ready ? content : null, values.weldKind || base.weldKind).catch(() => undefined);
         }}
       >
         <div className="project-edit-meta">
@@ -1282,12 +1295,13 @@ function ProjectEditModal({
           if (!base || (!ready && !failed)) return;
           const weld = values.weldKind || base.weldKind;
           // 间隙带填反在保存时拦下；不挂成表单规则，免得整块焊道编辑器的输入框都标红。
-          const bad = ready ? badGapBands(values.content) : null;
+          const content = values.content ?? "";
+          const bad = ready ? (badGapBands(content) ?? (content !== base.content ? badPoses(content) : null)) : null;
           if (bad) {
             message.error(bad);
             return;
           }
-          onSave(values.name, ready ? (values.content ?? "") : null, weld).catch(() => undefined);
+          onSave(values.name, ready ? content : null, weld).catch(() => undefined);
         }}
       >
         <div className="project-edit-meta">

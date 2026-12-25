@@ -60,12 +60,12 @@ export function enumOptions(field: TemplateField): string[] {
   return [];
 }
 
+// enumValue 下拉要显示的值：没填显示默认项；填了但不在选项里的按原值交回，不能拿默认项冒充。
 export function enumValue(field: TemplateField, value: unknown): string {
-  const opts = enumOptions(field);
   if (typeof value === "boolean") return value ? "是" : "否";
-  const s = value == null ? "" : String(value);
-  if (opts.includes(s)) return s;
-  return enumDefault(field);
+  const s = textOf(value);
+  if (field.type === "bool" && (s === "true" || s === "false")) return s === "true" ? "是" : "否";
+  return s || enumDefault(field);
 }
 
 export function enumDefault(field: TemplateField): string {
@@ -85,6 +85,82 @@ export function textOf(value: unknown): string {
 export function parseText(raw: string): string | number {
   if (/^-?(?:0|[1-9]\d*)(?:\.\d+)?$/.test(raw)) return Number(raw);
   return raw;
+}
+
+// isNumText 示教器读得出数的写法；全角数字、中文逗号、夹字母的都读不出。
+function isNumText(value: unknown): boolean {
+  const s = textOf(value);
+  return /^ *[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)? *$/i.test(s) && Number.isFinite(Number(s));
+}
+
+// isNumField 模版里数值参数按文本存类型，靠缺省值是数或带单位认出来；带单位但缺省写的是文字的仍算文字。
+export function isNumField(field: TemplateField): boolean {
+  if (field.type === "number" || typeof field.default === "number") return true;
+  return Boolean(field.unit) && (textOf(field.default).trim() === "" || isNumText(field.default));
+}
+
+// isIdentityField 焊道/点/路径自己的身份，添加时已生成，不用填，表单里也不显示。
+export function isIdentityField(field: TemplateField): boolean {
+  return (field.key === "id" || field.key === "kind" || field.key === "templateId") && kindOf(field) === "string";
+}
+
+// contentProblem 保存前查工艺正文：数值空着或不是数、必填的空着，点出字段名；没问题给 null。
+// 示教器读不出数就悄悄换成内置默认值去焊，所以要在保存时拦。模版自己没给缺省值又不是必填的数值可以空着。
+// original 是打开时的正文：它本来就没有的键不是这次弄丢的，不拦。新建没有 original，服务端会按模版套一遍，照套完的结果查。
+export function contentProblem(raw: string, schema: ContentSchema | null, original?: string): string | null {
+  if (!schema || schema.root !== "object") return null;
+  const blank: string[] = [];
+  const wrong: string[] = [];
+  const outside: string[] = [];
+  const checkFields = (fields: TemplateField[], value: unknown, old: unknown, path: string) => {
+    const obj = recordOf(value);
+    const was = recordOf(old);
+    for (const f of fields) {
+      let v = obj?.[f.key];
+      if (v === undefined && was && was[f.key] === undefined) continue;
+      // 新建时贴进来的正文缺的键，服务端用模版缺省值补上。
+      if (v === undefined && original === undefined) v = defaultField(f);
+      check(f, v, was?.[f.key], path + (f.label || f.key));
+    }
+  };
+  const check = (field: TemplateField, value: unknown, old: unknown, name: string) => {
+    if (value == null && field.nullable) return;
+    const kind = kindOf(field);
+    if (kind === "object") {
+      checkFields(field.fields ?? [], value, old, `${name} · `);
+      return;
+    }
+    if (kind === "array") {
+      const item = field.items;
+      if (!item || !Array.isArray(value)) return;
+      value.forEach((el, i) => check(item, el, Array.isArray(old) ? old[i] : undefined, `${name} · ${item.label || item.key} ${i + 1}`));
+      return;
+    }
+    if (kind === "enum") {
+      // 下拉空着时显示默认项，不查。新建时选项外的值会被服务端悄悄换成默认项，和框里显示的不一样，要拦；改旧工艺原样存，不拦。
+      if (original === undefined && !enumOptions(field).includes(enumValue(field, value))) outside.push(name);
+      return;
+    }
+    // 身份键表单里不显示，不查。
+    if (isIdentityField(field)) return;
+    const isNum = isNumField(field);
+    if (textOf(value).trim() === "") {
+      if (field.nullable) return;
+      if (field.required || (isNum && textOf(field.default).trim() !== "")) blank.push(name);
+      return;
+    }
+    if (isNum && !isNumText(value)) wrong.push(name);
+  };
+  checkFields(schema.fields ?? [], parseContent(raw, schema), original === undefined ? undefined : parseContent(original, schema), "");
+  const parts: string[] = [];
+  if (blank.length) parts.push(`${blank.join("、")}不能为空`);
+  if (wrong.length) parts.push(`${wrong.join("、")}须填数字`);
+  if (outside.length) parts.push(`${outside.join("、")}的值不在模版选项里，请重选`);
+  return parts.length ? parts.join("；") : null;
+}
+
+function recordOf(v: unknown): Record<string, unknown> | undefined {
+  return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined;
 }
 
 export function defaultValue(schema: ContentSchema): unknown {
@@ -337,7 +413,12 @@ function adoptField(next: TemplateField, prev?: TemplateField): TemplateField {
   const out: TemplateField = { ...next, label: prev.label || next.label };
   if (prev.unit) out.unit = prev.unit;
   if (prev.required) out.required = true;
-  if (kindOf(prev) === "enum" && kindOf(next) !== "object" && kindOf(next) !== "array") {
+  if (prev.type === "bool" && kindOf(next) !== "object" && kindOf(next) !== "array") {
+    // 开关仍是开关：改成「否/是」文本枚举，示教器按布尔读会失败。
+    out.type = "bool";
+    const picked = enumValue(prev, next.default);
+    out.default = picked === "是" || picked === "否" ? picked === "是" : defaultField(prev);
+  } else if (kindOf(prev) === "enum" && kindOf(next) !== "object" && kindOf(next) !== "array") {
     out.type = "string";
     out.options = enumOptions(prev);
     const val = next.default;

@@ -174,7 +174,7 @@ type WeldRunQuery struct {
 	To         *time.Time // 发生时间止，不含
 	PersonID   *uuid.UUID // 当时登录人
 	ProjectID  *uuid.UUID // 工程身份
-	NoProject  bool       // 只取未打开工程
+	NoProject  bool       // 只取没带工程身份的，有名字没身份的也算
 	OrgUnitID  *uuid.UUID // 人现在的所属组织
 	DirectOnly bool       // 只取厂直属
 	Day        *time.Time // 本厂时区日历日，只取年月日
@@ -359,8 +359,8 @@ func (s *Stats) MyWeldStats(ctx context.Context, token string) (PadWeldStats, er
 	return out, s.audit(ctx, &acc.ID, nil, "my_weld_stats", acc.ID.String(), audit.Allow)
 }
 
-// ListWeldReport 按维度归集调用方能看的事实；按日维在 loc 时区切日，空按 UTC。
-func (s *Stats) ListWeldReport(ctx context.Context, token, group string, from, to *time.Time, loc *time.Location) ([]WeldReportRow, error) {
+// ListWeldReport 按维度归集调用方能看的事实；q 和下钻同一口径，只会在能看的范围里再收窄，分页不看；按日维在 loc 时区切日，空按 UTC。
+func (s *Stats) ListWeldReport(ctx context.Context, token, group string, q WeldRunQuery, loc *time.Location) ([]WeldReportRow, error) {
 	// 先确认会话仍有效，过期或停用直接拒绝
 	acc, err := s.RequireActive(ctx, token)
 	// 会话无效或账号已停用，拒绝继续
@@ -383,8 +383,8 @@ func (s *Stats) ListWeldReport(ctx context.Context, token, group string, from, t
 		_ = s.audit(ctx, &acc.ID, nil, "list_weld_report", "report", audit.Deny)
 		return nil, err
 	}
-	// 在库里按维度归集，范围拼进条件，日期按调用方时区切
-	agg, err := s.store.ListWeldReport(ctx, store.WeldFactFilter{From: from, To: to, Scope: scope}, group, loc)
+	// 在库里按维度归集，筛选和范围一起拼进条件，日期按调用方时区切
+	agg, err := s.store.ListWeldReport(ctx, weldRunFilter(q, scope), group, loc)
 	// 汇总查询失败则报表中止
 	if err != nil {
 		// 记下查看焊报表被拒绝，写失败不改变结果
@@ -423,6 +423,15 @@ func (s *Stats) ListWeldReport(ctx context.Context, token, group string, from, t
 	return out, s.audit(ctx, &acc.ID, nil, "list_weld_report", group, audit.Allow)
 }
 
+// weldRunFilter 把筛选条件和可见范围收成库里的查询窗，分组表和下钻共用，免得两边口径不一；分页由下钻另填。
+func weldRunFilter(q WeldRunQuery, scope *store.WeldScope) store.WeldFactFilter {
+	return store.WeldFactFilter{
+		From: q.From, To: q.To, CreatorID: q.PersonID, ProjectID: q.ProjectID,
+		NoProject: q.NoProject, OrgUnitID: q.OrgUnitID, DirectOnly: q.DirectOnly, Day: q.Day,
+		Scope: scope,
+	}
+}
+
 // ListWeldRuns 分页列出调用方能看的每次起停，带同条件的总条数和合计。
 func (s *Stats) ListWeldRuns(ctx context.Context, token string, q WeldRunQuery) (WeldRunPage, error) {
 	// 先确认会话仍有效，过期或停用直接拒绝
@@ -442,11 +451,7 @@ func (s *Stats) ListWeldRuns(ctx context.Context, token string, q WeldRunQuery) 
 		return WeldRunPage{}, err
 	}
 	// 下钻条件和可见范围收成同一个查询窗，明细和合计共用
-	filter := store.WeldFactFilter{
-		From: q.From, To: q.To, CreatorID: q.PersonID, ProjectID: q.ProjectID,
-		NoProject: q.NoProject, OrgUnitID: q.OrgUnitID, DirectOnly: q.DirectOnly, Day: q.Day,
-		Scope: scope,
-	}
+	filter := weldRunFilter(q, scope)
 	// 合计不受分页影响，按同一窗在库里算
 	tot, err := s.store.WeldFactTotals(ctx, filter)
 	// 合计读失败则下钻中止

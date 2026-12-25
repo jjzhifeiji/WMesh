@@ -2,7 +2,7 @@ import { Button, Collapse, Input, Segmented, Select, Space, Typography } from "a
 import type { InputProps } from "antd";
 import { useState } from "react";
 import type { ContentSchema, ProjectItemSchema, TemplateField } from "./schema";
-import { defaultField, defaultItemFromFields, defaultValue, encodeContent, enumOptions, enumValue, isProcessRef, kindOf, parseContent, parseText, textOf } from "./schema";
+import { defaultField, defaultItemFromFields, defaultValue, encodeContent, enumOptions, enumValue, isIdentityField, isProcessRef, kindOf, parseContent, parseText, textOf } from "./schema";
 import { itemExtra, itemFields, kindLabel, weldKindOfTemplate } from "./projectKinds";
 import type { ProjectItemTemplate } from "./projectKinds";
 
@@ -404,12 +404,15 @@ function FieldInput({
     }
     switch (kind) {
       case "enum": {
-        const opts = enumOptions(field);
+        const cur = enumValue(field, value);
+        const opts = enumOptions(field).map((o) => ({ value: o, label: o }));
+        // 正文里的值不在模版选项里：照原值多列一项并标出来，不选别的就原样留着。
+        if (cur && !opts.some((o) => o.value === cur)) opts.push({ value: cur, label: `${cur} · 不在模版选项里` });
         return (
           <Select
             size="small"
-            value={enumValue(field, value)}
-            options={opts.map((o) => ({ value: o, label: o }))}
+            value={cur}
+            options={opts}
             onChange={(v: string) => onChange(field.type === "bool" ? v === "是" : v)}
             disabled={disabled}
             allowClear={!field.required}
@@ -482,11 +485,6 @@ export function DraftInput({ value, onChange, onBlur, ...rest }: DraftInputProps
       }}
     />
   );
-}
-
-// 焊道/点/路径自己的身份，添加时已生成，不用填。
-function isIdentityField(field: TemplateField): boolean {
-  return (field.key === "id" || field.key === "kind" || field.key === "templateId") && kindOf(field) === "string";
 }
 
 function asObj(v: unknown): Record<string, unknown> {

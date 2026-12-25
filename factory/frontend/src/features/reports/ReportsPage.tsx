@@ -130,19 +130,14 @@ export function ReportsPage() {
   const [page, setPage] = useState(1);
   const from = range[0].startOf("day").toISOString();
   const to = range[1].add(1, "day").startOf("day").toISOString();
-  const grouped = useWeldReports(tab === "person-day" ? "person" : tab, from, to, tab !== "person-day");
+  const runFilter: WeldRunFilter = { personId: personFilter, projectId: projectFilter };
+  const grouped = useWeldReports(tab === "person-day" ? "person" : tab, from, to, runFilter, tab !== "person-day");
+  // 下拉选项按整段时间取，不带筛选，否则选了一项就只剩这一项。
   const personReport = useWeldReports("person", from, to);
   const projectReport = useWeldReports("project", from, to);
-  const runFilter: WeldRunFilter = { personId: personFilter, projectId: projectFilter };
   // 明细和统计卡共用这一页：筛选走服务端，合计按全部命中的行算。
   const runsQ = useWeldRuns(from, to, runFilter, RUN_PAGE_SIZE, (page - 1) * RUN_PAGE_SIZE);
   const seed = useSeedWeldDemo();
-  const reportRows = useMemo(() => {
-    let rows = grouped.data ?? [];
-    if (personFilter) rows = rows.filter((r) => r.personId === personFilter);
-    if (projectFilter) rows = rows.filter((r) => projectKey(r) === projectFilter);
-    return rows;
-  }, [grouped.data, personFilter, projectFilter]);
   const totals = {
     lengthMm: runsQ.data?.lengthMm ?? 0,
     durationSec: runsQ.data?.durationSec ?? 0,
@@ -157,7 +152,8 @@ export function ReportsPage() {
     const map = new Map<string, string>();
     for (const r of projectReport.data ?? []) {
       const key = projectKey(r);
-      if (key && !map.has(key)) map.set(key, r.projectName ?? "");
+      // 没有工程编号的归成一项，名字各不相同，不能借用头一条的
+      if (key && !map.has(key)) map.set(key, key === "none" ? "未关联工程" : (r.projectName ?? ""));
     }
     return [...map.entries()].map(([value, label]) => ({ value, label }));
   }, [projectReport.data]);
@@ -279,7 +275,7 @@ export function ReportsPage() {
         <Table
           rowKey={(r, i) => `${r.personId ?? ""}-${r.projectId ?? r.projectName ?? ""}-${r.orgUnitId ?? ""}-${r.day ?? ""}-${i}`}
           columns={groupColumns}
-          dataSource={reportRows}
+          dataSource={grouped.data ?? []}
           loading={grouped.isLoading}
           pagination={{ pageSize: 20 }}
           expandable={{

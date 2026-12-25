@@ -151,6 +151,14 @@ func (h *Handler) listWeldReports(w http.ResponseWriter, r *http.Request) {
 			writeBadRequest(w, err)
 			return
 		}
+		// 先收下时间范围，人员和工程筛选再补上。
+		q := service.WeldRunQuery{From: from, To: to}
+		// 读取人员和工程筛选，编号非法则拒绝。
+		if err := parseWeldPersonProject(r, &q); err != nil {
+			// 请求不合法，回非法请求并不进入业务。
+			writeBadRequest(w, err)
+			return
+		}
 		// 读取切日时区，不带按 UTC，名字不认识则拒绝。
 		loc, err := parseTZQuery(r.URL.Query().Get("tz"))
 		// 解析失败则拒绝，不用这个残缺的值继续。
@@ -162,7 +170,7 @@ func (h *Handler) listWeldReports(w http.ResponseWriter, r *http.Request) {
 		// 读取归集维度，不认识的由业务拒绝。
 		group := r.URL.Query().Get("group")
 		// 按选定维度归集厂端焊长，越权则拒绝。
-		rows, err := svc.Stats.ListWeldReport(r.Context(), bearer(r), group, from, to, loc)
+		rows, err := svc.Stats.ListWeldReport(r.Context(), bearer(r), group, q, loc)
 		// 上一步没通过则停止，不把失败写成成功。
 		if err != nil {
 			// 把失败译成状态回给调用方，不写成功。
@@ -308,30 +316,9 @@ func parseWeldRunQuery(r *http.Request) (service.WeldRunQuery, error) {
 	}
 	// 先收下时间范围，其余筛选再补上。
 	q := service.WeldRunQuery{From: from, To: to}
-	// 读取查询条件，空着表示这一项不限制。
-	person, err := parseOptUUIDQuery(r.URL.Query().Get("personId"))
-	// 解析失败则拒绝，不用这个残缺的值继续。
-	if err != nil {
+	// 读取人员和工程筛选，编号非法则拒绝。
+	if err := parseWeldPersonProject(r, &q); err != nil {
 		return service.WeldRunQuery{}, err
-	}
-	// 按人下钻时收窄到这一个账号。
-	q.PersonID = person
-	// 读取工程筛选，特殊值表示只要无工程。
-	projRaw := r.URL.Query().Get("projectId")
-	// 指定无工程时，只看没有挂工程的焊次。
-	if projRaw == "none" {
-		// 只要没有挂工程的那些焊次。
-		q.NoProject = true
-		// 不是无工程则按编号筛选，非法则拒绝。
-	} else {
-		// 解析可选编号，空着表示不按它筛选。
-		proj, err := parseOptUUIDQuery(projRaw)
-		// 解析失败则拒绝，不用这个残缺的值继续。
-		if err != nil {
-			return service.WeldRunQuery{}, err
-		}
-		// 按指定工程收窄下钻结果。
-		q.ProjectID = proj
 	}
 	// 读取组织筛选，特殊值表示只要厂直属。
 	orgRaw := r.URL.Query().Get("orgUnitId")
@@ -378,6 +365,35 @@ func parseWeldRunQuery(r *http.Request) (service.WeldRunQuery, error) {
 		q.Day = &t
 	}
 	return q, nil
+}
+
+// parseWeldPersonProject 读人员和工程筛选填进查询窗，分组表和下钻共用。
+func parseWeldPersonProject(r *http.Request, q *service.WeldRunQuery) error {
+	// 读取查询条件，空着表示这一项不限制。
+	person, err := parseOptUUIDQuery(r.URL.Query().Get("personId"))
+	// 解析失败则拒绝，不用这个残缺的值继续。
+	if err != nil {
+		return err
+	}
+	// 按人筛选时收窄到这一个账号。
+	q.PersonID = person
+	// 读取工程筛选，特殊值表示只要无工程。
+	raw := r.URL.Query().Get("projectId")
+	// 指定无工程时，只看没有挂工程的焊次。
+	if raw == "none" {
+		// 只要没有挂工程的那些焊次。
+		q.NoProject = true
+		return nil
+	}
+	// 解析可选编号，空着表示不按它筛选。
+	proj, err := parseOptUUIDQuery(raw)
+	// 解析失败则拒绝，不用这个残缺的值继续。
+	if err != nil {
+		return err
+	}
+	// 按指定工程收窄结果。
+	q.ProjectID = proj
+	return nil
 }
 
 // parseOptUUIDQuery 空表示不裁。

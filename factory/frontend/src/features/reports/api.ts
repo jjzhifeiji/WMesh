@@ -63,13 +63,17 @@ export type WeldRunFilter = {
   orgUnitId?: string; // 发生节点或 direct
 };
 
+// 分组表筛选；取值同下钻。
+export type WeldReportFilter = Pick<WeldRunFilter, "personId" | "projectId">;
+
 export type WeldDemoResult = {
   created: number; // 本轮新写入
   total: number; // 演示焊次总数
 };
 
 export const weldReportKeys = {
-  group: (group: WeldGroup, from: string, to: string, tz: string) => ["weld-reports", group, from, to, tz] as const,
+  group: (group: WeldGroup, from: string, to: string, tz: string, f: WeldReportFilter) =>
+    ["weld-reports", group, from, to, tz, f.personId ?? "", f.projectId ?? ""] as const,
   runs: (from: string, to: string, f: WeldRunFilter, limit: number, offset: number) =>
     ["weld-runs", from, to, f.personId ?? "", f.projectId ?? "", f.orgUnitId ?? "", limit, offset] as const,
 };
@@ -83,17 +87,18 @@ function browserTimeZone(): string {
   }
 }
 
-export function useWeldReports(group: WeldGroup, from: string, to: string, enabled = true) {
+// 筛选交给服务端：分组行只带本维度的字段，前端没法按别的维度过滤。
+export function useWeldReports(group: WeldGroup, from: string, to: string, filter: WeldReportFilter = {}, enabled = true) {
   const tz = browserTimeZone();
   return useQuery({
-    queryKey: weldReportKeys.group(group, from, to, tz),
-    queryFn: ({ signal }) =>
-      http.get<WeldReportRow[]>(
-        fpath(
-          `/weld-reports?group=${encodeURIComponent(group)}&from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}${tz ? `&tz=${encodeURIComponent(tz)}` : ""}`,
-        ),
-        signal,
-      ),
+    queryKey: weldReportKeys.group(group, from, to, tz, filter),
+    queryFn: ({ signal }) => {
+      const qs = new URLSearchParams({ group, from, to });
+      if (tz) qs.set("tz", tz);
+      if (filter.personId) qs.set("personId", filter.personId);
+      if (filter.projectId) qs.set("projectId", filter.projectId);
+      return http.get<WeldReportRow[]>(fpath(`/weld-reports?${qs.toString()}`), signal);
+    },
     enabled,
   });
 }

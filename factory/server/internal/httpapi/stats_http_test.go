@@ -199,6 +199,23 @@ func TestWeldFactsHTTP(t *testing.T) {
 		// 与预期不符就停测，避免后面连环误判。
 		t.Fatalf("bad tz %d %s", code, body)
 	}
+	// 按日看焊工A，只剩他那天的焊，焊工B的 09-17 不能混进来。
+	code, body = do(t, srv, "GET", base+"/weld-reports?group=day&tz=UTC&projectId=none&personId="+pa.ID.String(), saTok, "")
+	// 要有 09-16、不能有 09-17，否则筛选没传到底。
+	if code != http.StatusOK || !strings.Contains(body, `"day":"2026-09-16"`) || strings.Contains(body, `"day":"2026-09-17"`) {
+		// 与预期不符就停测，避免后面连环误判。
+		t.Fatalf("day report person %d %s", code, body)
+	}
+	// 人员或工程编号不合法，应当回非法请求，不能当没带筛选。
+	for _, q := range []string{"personId=bad", "projectId=bad"} {
+		// 带着坏编号查报表。
+		code, body = do(t, srv, "GET", base+"/weld-reports?group=day&"+q, saTok, "")
+		// 不是非法请求则本测失败。
+		if code != http.StatusBadRequest {
+			// 与预期不符就停测，避免后面连环误判。
+			t.Fatalf("report %s %d %s", q, code, body)
+		}
+	}
 	// 再送一条厂直属焊工的焊，下钻按 direct 要能单独取出。
 	idC := id.New().String()
 	// 组织只看人现在的所属组织，示教器硬带的节点不算数。

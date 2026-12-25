@@ -187,14 +187,14 @@ func TestWeldStatsSeparatePeople(t *testing.T) {
 	}
 
 	// 拉取焊接统计，失败说明无权或范围是空的。
-	all, err := fac.ListWeldReport(ctx, saTok, "", nil, nil, time.UTC)
+	all, err := fac.ListWeldReport(ctx, saTok, "", factory.WeldRunQuery{}, time.UTC)
 	// 拉焊统计失败或条数不对就停，说明没达预期。
 	if err != nil || len(all) != 2 {
 		// 断言没通过就停，结果和这条用例的预期不一致。
 		t.Fatalf("sa report %d %v", len(all), err)
 	}
 	// 拉取焊接统计，失败说明无权或范围是空的。
-	byProj, err := fac.ListWeldReport(ctx, saTok, "project", nil, nil, time.UTC)
+	byProj, err := fac.ListWeldReport(ctx, saTok, "project", factory.WeldRunQuery{}, time.UTC)
 	// 拉焊统计失败或条数不对就停，说明没达预期。
 	if err != nil || len(byProj) != 2 {
 		// 断言没通过就停，结果和这条用例的预期不一致。
@@ -208,7 +208,7 @@ func TestWeldStatsSeparatePeople(t *testing.T) {
 		t.Fatalf("runs: %+v %v", runs, err)
 	}
 	// 拉取焊接统计，失败说明无权或范围是空的。
-	own, err := fac.ListWeldReport(ctx, aTok, "", nil, nil, time.UTC)
+	own, err := fac.ListWeldReport(ctx, aTok, "", factory.WeldRunQuery{}, time.UTC)
 	// 拉焊统计失败或条数不对就停，说明没达预期。
 	if err != nil || len(own) != 1 || own[0].PersonID == nil || *own[0].PersonID != pa.ID || own[0].LengthMM != 1200 {
 		// 断言没通过就停，结果和这条用例的预期不一致。
@@ -229,14 +229,14 @@ func TestWeldStatsSeparatePeople(t *testing.T) {
 	// 把默认口令改成测试口令，失败说明改密被拒。
 	admTok := mustAdoptPassword(t, ctx, fac, "adm-a", "adm-pass")
 	// 管理员看全厂，两个人都在。
-	scoped, err := fac.ListWeldReport(ctx, admTok, "", nil, nil, time.UTC)
+	scoped, err := fac.ListWeldReport(ctx, admTok, "", factory.WeldRunQuery{}, time.UTC)
 	// 拉焊统计失败或条数不对就停，说明没达预期。
 	if err != nil || len(scoped) != 2 {
 		// 断言没通过就停，结果和这条用例的预期不一致。
 		t.Fatalf("admin report: %+v %v", scoped, err)
 	}
 	// 按组织看，两人分在两个车间。
-	byOrg, err := fac.ListWeldReport(ctx, admTok, "org", nil, nil, time.UTC)
+	byOrg, err := fac.ListWeldReport(ctx, admTok, "org", factory.WeldRunQuery{}, time.UTC)
 	// 拉焊统计失败或不是两行就停。
 	if err != nil || len(byOrg) != 2 {
 		// 断言没通过就停，结果和这条用例的预期不一致。
@@ -248,7 +248,7 @@ func TestWeldStatsSeparatePeople(t *testing.T) {
 		t.Fatal(err)
 	}
 	// 再按组织看，只剩车间A一行且两次都在。
-	byOrg, err = fac.ListWeldReport(ctx, admTok, "org", nil, nil, time.UTC)
+	byOrg, err = fac.ListWeldReport(ctx, admTok, "org", factory.WeldRunQuery{}, time.UTC)
 	// 拉焊统计失败、行数或合计不对就停。
 	if err != nil || len(byOrg) != 1 || byOrg[0].OrgUnitID == nil || *byOrg[0].OrgUnitID != shop.ID || byOrg[0].RunCount != 2 || byOrg[0].LengthMM != 2000 {
 		// 断言没通过就停，组织没按人现在的所属组织算。
@@ -363,7 +363,7 @@ func TestWeldDemoSeed(t *testing.T) {
 		t.Fatalf("idempotent seed: %+v %v", again, err)
 	}
 	// 拉取焊接统计，失败说明无权或范围是空的。
-	byProj, err := fac.ListWeldReport(ctx, saTok, "project", nil, nil, time.UTC)
+	byProj, err := fac.ListWeldReport(ctx, saTok, "project", factory.WeldRunQuery{}, time.UTC)
 	// 拉焊统计失败或条数不对就停，说明没达预期。
 	if err != nil || len(byProj) != 3 {
 		// 断言没通过就停，结果和这条用例的预期不一致。

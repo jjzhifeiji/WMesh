@@ -1,7 +1,7 @@
 import { HolderOutlined } from "@ant-design/icons";
 import { Button, Input, InputNumber, Popconfirm, Select, Space, Switch, Typography } from "antd";
 import { useRef, useState, type DragEvent } from "react";
-import { defaultItemFromFields, enumOptions, kindOf, type ContentSchema, type TemplateField } from "@/features/templates/schema";
+import { defaultItemFromFields, enumOptions, isNumField, kindOf, type ContentSchema, type TemplateField } from "@/features/templates/schema";
 import {
   ITEM_MULTI,
   ITEM_SINGLE,
@@ -160,8 +160,31 @@ const POSE_FIELDS: { key: string; label: string }[] = [
   { key: "ext1", label: "外轴" },
 ];
 
-function emptyPose() {
-  return { x: 0, y: 0, z: 0, rx: 0, ry: 0, rz: 0, ext1: 0 };
+// poseMissing 位姿还没填的分量；外轴可以不填，缺省 0。
+function poseMissing(pose: Weld) {
+  return POSE_FIELDS.filter((f) => f.key !== "ext1" && pose[f.key] == null).map((f) => f.label);
+}
+
+function samePose(a: Weld, b: Weld) {
+  return POSE_FIELDS.every((f) => (a[f.key] == null) === (b[f.key] == null) && num(a[f.key]) === num(b[f.key]));
+}
+
+// usePoseEdit 手填坐标。位姿和关节成对：坐标变了，示教时的关节和拍摄位（stale）一并作废，否则示教器照旧关节走回原位置。
+// 改之前的点先留一份，逐字敲回原坐标时整份还原，不因中途经过别的数就丢了关节。没填的分量空着，不补 0 冒充已采集。
+function usePoseEdit() {
+  const kept = useRef(new Map<string, Weld>());
+  return {
+    // 坐标没变（清空输入框、同值）给 null，不用回写。
+    edit: (id: string, pt: Weld, key: string, v: number | null, stale: Weld): Weld | null => {
+      const pose = asObj(pt.pose);
+      if (v == null || (pose[key] != null && num(pose[key]) === v)) return null;
+      const origin = kept.current.get(id) ?? pt;
+      kept.current.set(id, origin);
+      const next = { ext1: 0, ...pose, [key]: v };
+      return samePose(asObj(origin.pose), next) ? origin : { ...pt, pose: next, ...stale };
+    },
+    forget: (id: string) => kept.current.delete(id),
+  };
 }
 
 function pointName(type: string) {
@@ -169,8 +192,7 @@ function pointName(type: string) {
 }
 
 function hasPose(pt: Weld) {
-  const pose = asObj(pt.pose);
-  return Object.keys(pose).length > 0;
+  return poseMissing(asObj(pt.pose)).length === 0;
 }
 
 function pointHost(kind: string, weld: Weld) {
@@ -238,11 +260,6 @@ export function paramFields(weldKind: string, templates: ProjectTpl[]): Template
   });
   // 枚举（如示教方式）放前面，决定后面哪些参数有用。
   return [...fields.filter((f) => kindOf(f) === "enum"), ...fields.filter((f) => kindOf(f) !== "enum")];
-}
-
-// isNumField 模版里数值参数按文本存类型，靠缺省值是数或带单位认出来。
-function isNumField(f: TemplateField) {
-  return f.type === "number" || typeof f.default === "number" || Boolean(f.unit);
 }
 
 // emptyWeld 按 App 新建焊道：名称 + 占位点，工艺空着；固定挂本作业类型的种子模版。
@@ -653,7 +670,7 @@ const REF_KEYS: { key: string; label: string; needArc?: boolean }[] = [
 ];
 
 function refFilled(weld: Weld, key: string) {
-  return Object.keys(asObj(asObj(weld[key]).pose)).length > 0;
+  return hasPose(asObj(weld[key]));
 }
 
 function MultiLayerPanel({
@@ -763,7 +780,8 @@ function RefSlots({
 }) {
   const keys = REF_KEYS.filter((r) => !r.needArc || hasArc);
   const cur = selected ? asObj(asObj(weld[selected]).pose) : {};
-  const filled = selected ? refFilled(weld, selected) : false;
+  const { edit, forget } = usePoseEdit();
+  const refId = `${str(weld.id)}:${selected}`;
   return (
     <div>
       <Typography.Text type="secondary">参考点 · 选中后手填坐标</Typography.Text>
@@ -794,17 +812,22 @@ function RefSlots({
               size="small"
               addonBefore={f.label}
               disabled={disabled}
-              value={filled ? num(cur[f.key]) : null}
-              onChange={(v) =>
-                onChange({
-                  ...weld,
-                  [selected]: { pose: { ...emptyPose(), ...cur, [f.key]: v ?? 0 }, jointAngles: Array.isArray(asObj(weld[selected]).jointAngles) ? asObj(weld[selected]).jointAngles : [] },
-                })
-              }
+              value={cur[f.key] == null ? null : num(cur[f.key])}
+              onChange={(v) => {
+                const next = edit(refId, asObj(weld[selected]), f.key, v, { jointAngles: [] });
+                if (next) onChange({ ...weld, [selected]: next });
+              }}
             />
           ))}
           {disabled ? null : (
-            <Button size="small" disabled={!filled} onClick={() => onChange({ ...weld, [selected]: null })}>
+            <Button
+              size="small"
+              disabled={Object.keys(cur).length === 0}
+              onClick={() => {
+                forget(refId);
+                onChange({ ...weld, [selected]: null });
+              }}
+            >
               清除坐标
             </Button>
           )}
@@ -837,7 +860,8 @@ function PointSlots({
   const sel = points[clamped] && !shown(points[clamped]) ? Math.max(0, points.findIndex(shown)) : clamped;
   const current = points[sel];
   const pose = asObj(current?.pose);
-  const filled = current ? hasPose(current) : false;
+  const { edit, forget } = usePoseEdit();
+  const ptId = str(current?.id) || String(sel);
   const typ = current ? str(current.type) : "";
   const canDrop = typ === "MIDDLE" || typ === "ARC_MIDDLE";
   const canInsert = kind !== WELD_TBAR;
@@ -928,19 +952,23 @@ function PointSlots({
                   size="small"
                   addonBefore={f.label}
                   disabled={frozen}
-                  value={filled ? num(pose[f.key]) : null}
+                  value={pose[f.key] == null ? null : num(pose[f.key])}
                   // 手填的点没有关节，写空数组不留 null：示教器按圆弧终点关节是否为 null 决定能不能走圆弧。
-                  onChange={(v) =>
-                    patchPt({
-                      ...current,
-                      pose: { ...emptyPose(), ...pose, [f.key]: v ?? 0 },
-                      jointAngles: Array.isArray(current.jointAngles) ? current.jointAngles : [],
-                    })
-                  }
+                  onChange={(v) => {
+                    const next = edit(ptId, current, f.key, v, { jointAngles: [], scanPose: null, scanJoints: null });
+                    if (next) patchPt(next);
+                  }}
                 />
               ))}
               {frozen ? null : (
-                <Button size="small" disabled={!filled} onClick={() => patchPt({ ...current, pose: null, jointAngles: null })}>
+                <Button
+                  size="small"
+                  disabled={Object.keys(pose).length === 0}
+                  onClick={() => {
+                    forget(ptId);
+                    patchPt({ ...current, pose: null, jointAngles: null, scanPose: null, scanJoints: null });
+                  }}
+                >
                   清除坐标
                 </Button>
               )}
@@ -1061,7 +1089,10 @@ function PassSlots({
                   addonBefore={key === "valX" ? "X" : key === "valYLeft" ? "Y左" : key === "valYRight" ? "Y右" : key === "valZ" ? "Z" : "R"}
                   value={num(row[key])}
                   disabled={disabled}
-                  onChange={(v) => patch(i, { ...row, [key]: v ?? 0 })}
+                  // 清空时给 null：不回写，失焦后显示回原值，和间隙带一致。
+                  onChange={(v) => {
+                    if (v != null) patch(i, { ...row, [key]: v });
+                  }}
                 />
               ))}
             </Space>
@@ -1092,6 +1123,22 @@ export function badGapBands(content: unknown): string | null {
     for (const [bi, b] of asArr(weld.gapBands).entries()) {
       const band = asObj(b);
       if (num(band.minGap) > num(band.maxGap)) return `「${str(weld.name) || `焊道 ${wi + 1}`}」第 ${bi + 1} 条间隙带最小值大于最大值`;
+    }
+  }
+  return null;
+}
+
+// badPoses 找出坐标只填了一部分的点和参考点，保存前拦下：缺的分量补 0 会被示教器当成采到的目标点。
+export function badPoses(content: string): string | null {
+  for (const [wi, weld] of parseWelds(content).entries()) {
+    const points = [...asArr(weld.points), ...asArr(asObj(weld.basePath).points)].map(asObj);
+    const spots = [
+      ...points.map((p) => ({ name: pointName(str(p.type)), pose: asObj(p.pose) })),
+      ...REF_KEYS.map((r) => ({ name: `参考点 ${r.label}`, pose: asObj(asObj(weld[r.key]).pose) })),
+    ];
+    for (const { name, pose } of spots) {
+      const missing = poseMissing(pose);
+      if (Object.keys(pose).length > 0 && missing.length > 0) return `「${str(weld.name) || `焊道 ${wi + 1}`}」${name}的坐标没填全，还差 ${missing.join("、")}`;
     }
   }
   return null;

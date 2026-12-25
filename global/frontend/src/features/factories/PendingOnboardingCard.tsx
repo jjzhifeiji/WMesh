@@ -1,5 +1,5 @@
 import { App, Alert, Button, Card, Form, Input, Modal, Popconfirm, Space, Table, Tag, Typography, type TableColumnsType } from "antd";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { errorMessage } from "@/shared/api/client";
 import { formatTime } from "@/shared/format";
 import { useApproveOnboarding, usePendingOnboarding, useRejectOnboarding, type OnboardingRequest } from "./api";
@@ -14,6 +14,11 @@ function ApproveModal({ request, onClose }: { request: OnboardingRequest | null;
   const { message } = App.useApp();
   const [form] = Form.useForm<{ name: string }>();
   const isEnroll = request?.kind === "enroll";
+
+  // 表单实例跨弹窗留着上一条的值，且优先于 initialValues，所以每次打开都按当前申请重填。
+  useEffect(() => {
+    if (request) form.setFieldsValue({ name: request.factoryName });
+  }, [request, form]);
 
   const submit = (name: string) => {
     if (!request) return;
@@ -54,7 +59,7 @@ function ApproveModal({ request, onClose }: { request: OnboardingRequest | null;
             }
             description={isEnroll ? undefined : `批准后，现场可以直接重设「${request.factoryName}」初始超管 ${request.saLogin} 的密码，并使其所有登录失效。`}
           />
-          <Form form={form} layout="vertical" requiredMark={false} initialValues={{ name: request.factoryName }} onFinish={(v) => submit(v.name)}>
+          <Form form={form} layout="vertical" requiredMark={false} onFinish={(v) => submit(v.name)}>
             {isEnroll ? (
               <Form.Item name="name" label="工厂名称" rules={[{ required: true, whitespace: true, message: "请输入工厂名称" }, { max: 64, message: "最多 64 个字" }]}>
                 <Input />

@@ -11,7 +11,7 @@ import { useConfirmDiscard } from "@/shared/ui/confirmDiscard";
 import { PageHeader } from "@/shared/ui/PageHeader";
 import { QueryErrorAlert } from "@/shared/ui/QueryErrorAlert";
 import { ContentEditor } from "@/features/templates/ContentFields";
-import { badContentJSON, collectProcessIds, projectContentSchema } from "@/features/templates/schema";
+import { badContentJSON, collectProcessIds, contentProblem, projectContentSchema } from "@/features/templates/schema";
 import { useProcessTemplates, useProjectTemplates, syncTemplates, templateKeys, type ContentTemplate } from "@/features/templates/api";
 import { isWeldKind, newProcessContent, processKindLabel, processKindOptions, processSchemaOf, PROCESS_SEEDS, SEED_TPL_WELD, stampProcessText } from "@/features/templates/processKinds";
 import { projectTemplatesForWeld, sameWeldKind, weldKindLabel, WELD_KINDS, WELD_SINGLE } from "@/features/templates/projectKinds";
@@ -42,7 +42,7 @@ import {
   type FSNode,
 } from "./api";
 import { fsFolderOptions, ProcessExplorer } from "./ProcessExplorer";
-import { badGapBands, emptyWeld, ProjectWeldEditor, type ProcessOption } from "./ProjectWeldEditor";
+import { badGapBands, badPoses, emptyWeld, ProjectWeldEditor, type ProcessOption } from "./ProjectWeldEditor";
 
 type CreateForm = {
   name: string;
@@ -629,6 +629,11 @@ function AssetsBody({ kind }: { kind: AssetKind }) {
             const pk = values.processKind || SEED_TPL_WELD;
             const weld = isProcess && !isWeldKind(pk) ? WELD_SINGLE : values.weldKind || WELD_SINGLE;
             const content = isProcess ? stampProcessText(withBodyName(values.content, values.name), pk) : JSON.stringify([emptyWeld(weld, projectTpls.data ?? [], 0)]);
+            const bad = isProcess ? contentProblem(content, createSchema) : null;
+            if (bad) {
+              message.error(bad);
+              return;
+            }
             const input: CreateAssetInput = {
               kind,
               name: values.name,
@@ -848,7 +853,6 @@ function AssetsBody({ kind }: { kind: AssetKind }) {
         canRead={editing?.kind === "project" ? canRead(editing) : false}
         templates={projectTpls.data ?? []}
         processes={processes.data ?? []}
-        meId={meId}
         saving={rename.isPending || updateContent.isPending || setAssetDeps.isPending || setWeldKind.isPending}
         locked={editing ? !canMutate(editing) : true}
         onBaseContent={fillBaseContent}
@@ -1095,13 +1099,14 @@ function processLabel(p: Asset) {
   return `${p.name} · ${levelLabel(p.level)}${isEncrypted(p) ? " · 加密" : ""} · r${p.revision}`;
 }
 
-function canPinForProject(projectLevel: string | undefined, p: Asset, meId?: string) {
+// ownerId 是工程主人：超管改别人的个人工程时，能挂的是主人的个人工艺，挂操作人自己的主人拉不到。
+function canPinForProject(projectLevel: string | undefined, p: Asset, ownerId: string) {
   if (p.status !== "available") return false;
   if (p.level === "factory") return true;
   // 加密平台工艺人人能挂；普通平台工艺个人工程要先另存个人副本。
   if (p.level === "platform") return projectLevel !== "personal" || isEncrypted(p);
   if (p.level !== "personal") return false;
-  return projectLevel === "factory" || p.creatorId === meId;
+  return projectLevel === "factory" || p.creatorId === ownerId;
 }
 
 function processPickerOptions(all: Asset[], pin: (p: Asset) => boolean, selected?: string[]) {
@@ -1219,6 +1224,7 @@ function EditModal({
 }) {
   const { q, form, ready, failed } = useEditBody(row, base, canRead, onBaseContent);
   const confirmDiscard = useConfirmDiscard();
+  const { message } = App.useApp();
   const editWeld = Form.useWatch("weldKind", form) ?? base?.weldKind ?? WELD_SINGLE;
   const pending = row !== null && !ready;
   return (
@@ -1244,7 +1250,14 @@ function EditModal({
         onFinish={(values) => {
           // 基准没建好也没确认读失败时不提交，挡住回车。
           if (!base || (!ready && !failed)) return;
-          onSave(values.name, ready ? (values.content ?? "") : null, values.weldKind || base.weldKind).catch(() => undefined);
+          const content = values.content ?? "";
+          // 数值空着或填错在保存时拦下；不挂成表单规则，免得整块参数的输入框都标红。没改正文只改名的照常存。
+          const bad = ready && content !== base.content ? contentProblem(withBodyName(content, values.name), schema, base.content ?? "") : null;
+          if (bad) {
+            message.error(bad);
+            return;
+          }
+          onSave(values.name, ready ? content : null, values.weldKind || base.weldKind).catch(() => undefined);
         }}
       >
         <div className="project-edit-meta">
@@ -1311,7 +1324,6 @@ function ProjectEditModal({
   canRead,
   templates,
   processes,
-  meId,
   saving,
   locked,
   onBaseContent,
@@ -1323,7 +1335,6 @@ function ProjectEditModal({
   canRead: boolean;
   templates: { id: string; name?: string; schema?: ContentSchema }[];
   processes: Asset[];
-  meId?: string;
   saving: boolean;
   locked: boolean;
   onBaseContent: (id: string, content: string) => void;
@@ -1363,12 +1374,13 @@ function ProjectEditModal({
           if (!base || (!ready && !failed)) return;
           const weld = values.weldKind || base.weldKind;
           // 间隙带填反在保存时拦下；不挂成表单规则，免得整块焊道编辑器的输入框都标红。
-          const bad = ready ? badGapBands(values.content) : null;
+          const content = values.content ?? "";
+          const bad = ready ? (badGapBands(content) ?? (content !== base.content ? badPoses(content) : null)) : null;
           if (bad) {
             message.error(bad);
             return;
           }
-          onSave(values.name, ready ? (values.content ?? "") : null, weld).catch(() => undefined);
+          onSave(values.name, ready ? content : null, weld).catch(() => undefined);
         }}
       >
         <div className="project-edit-meta">
@@ -1402,7 +1414,7 @@ function ProjectEditModal({
               disabled={locked}
               weldKind={editWeld}
               templates={templates}
-              processOptions={row ? processPickerOptions(processes, (p) => canPinForProject(row.level, p, meId) && sameWeldKind(p.weldKind, editWeld), (row.deps ?? []).map((d) => d.id)) : undefined}
+              processOptions={row ? processPickerOptions(processes, (p) => canPinForProject(row.level, p, row.creatorId) && sameWeldKind(p.weldKind, editWeld), (row.deps ?? []).map((d) => d.id)) : undefined}
             />
           </Form.Item>
         )}

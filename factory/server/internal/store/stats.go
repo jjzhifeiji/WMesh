@@ -119,7 +119,7 @@ type WeldFactFilter struct {
 	To         *time.Time // 发生时间止，不含
 	CreatorID  *uuid.UUID // 当时登录人
 	ProjectID  *uuid.UUID // 工程身份
-	NoProject  bool       // 只取未打开工程
+	NoProject  bool       // 只取没带工程身份的，有名字没身份的也算
 	OrgUnitID  *uuid.UUID // 人现在的所属组织
 	DirectOnly bool       // 只取厂直属的人，即所属组织为空
 	Day        *time.Time // 本厂时区日历日，只取年月日
@@ -417,10 +417,10 @@ func weldFactWhere(q *gorm.DB, f WeldFactFilter) *gorm.DB {
 		// 补上筛选或限定列，避免动到不该动的字段。
 		q = q.Where("f.creator_id = ?", *f.CreatorID)
 	}
-	// 只要没打开工程的那些焊。
+	// 只要没带工程身份的那些焊。
 	if f.NoProject {
-		// 补上筛选或限定列，避免动到不该动的字段。
-		q = q.Where("f.project_id IS NULL AND f.project_name = ''")
+		// 有名字没身份的也算在内：页面按有没有身份归成一项，漏掉它们就哪个筛选都查不到。
+		q = q.Where("f.project_id IS NULL")
 		// 点了工程就按工程筛，不把未关联混进来。
 	} else if f.ProjectID != nil {
 		// 补上筛选或限定列，避免动到不该动的字段。
