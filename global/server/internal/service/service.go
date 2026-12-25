@@ -13,6 +13,7 @@ import (
 	"golang.org/x/sync/singleflight"
 	"golang.org/x/time/rate"
 
+	"wmesh/global/internal/platform/applog"
 	"wmesh/global/internal/platform/audit"
 	"wmesh/global/internal/platform/blob"
 )
@@ -36,6 +37,7 @@ type kernel struct {
 	runningName   string        // 本进程云端服务版本名；库里没这版发布行时给人看
 	imageJanitor  ImageJanitor  // 请 updater 清无用镜像；测试可空
 	openDeploy    bool          // 免登录发布：不带会话也能发包、确认云端包，审计不记人
+	anonDenies    *rate.Limiter // 匿名被拒审计的总闸，全进程共用一个
 
 	cmdKey atomic.Pointer[channelKey] // 下行指令签名钥；启动时载入一次，之后只读
 
@@ -139,7 +141,7 @@ type Service struct {
 // NewService 组装 WAN 应用服务。建厂不再反打厂内网。
 func NewService(st *Store) *Service {
 	// 测试用内存对象库，字节不进数据库。
-	k := &kernel{store: st, blobs: blob.NewMemory()}
+	k := &kernel{store: st, blobs: blob.NewMemory(), anonDenies: rate.NewLimiter(rate.Every(anonDenyEvery), anonDenyBurst)}
 	return &Service{
 		kernel:    k,
 		Auth:      &Auth{kernel: k, loginFails: rate.NewLimiter(rate.Every(loginFailEvery), loginFailBurst)},
@@ -200,4 +202,23 @@ func (k *kernel) audit(ctx context.Context, actor *uuid.UUID, claimed *string, f
 		Result:       result,
 		TimeSource:   audit.Server,
 	})
+}
+
+// 匿名被拒审计的全局限速参数。
+const (
+	anonDenyEvery = 10 * time.Second // 每十秒补一条，一天最多写八千多条
+	anonDenyBurst = 100              // 平时零星的被拒都能照写，连着刷才会碰到
+)
+
+// auditAnon 记一条没有身份的拒绝：不带令牌谁都能反复调，审计表又从不清理，所以全进程共用一个限速。
+// 超出的不写库，只进日志；登录失败和有身份的拒绝仍走 audit，不受影响。
+func (k *kernel) auditAnon(ctx context.Context, factoryID *uuid.UUID, action, target string) {
+	// 没名额就不写库，免得匿名请求把库盘写满。
+	if !k.anonDenies.Allow() {
+		// 日志也合并着记；对象是调用方填的，不带进去。
+		applog.Repeat("anon-deny-audit", "anonymous denials over limit, not audited", nil, "action", action)
+		return
+	}
+	// 拒绝照样要回给调用方，审计写不下不改变结果。
+	_ = k.audit(ctx, nil, nil, factoryID, action, target, audit.Deny)
 }

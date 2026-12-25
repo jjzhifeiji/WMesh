@@ -805,7 +805,7 @@ func (s *kernel) fillProjectDeps(ctx context.Context, acc Account, level string,
 		// 个人级按本人的工艺来钉，厂级走另一条。
 		if level == AssetLevelPersonal {
 			// 个人工程钉自己的工艺或厂级可用工艺。
-			return s.pinPersonalProcess(ctx, acc, id)
+			return s.pinPersonalProcess(ctx, acc.ID, id)
 		}
 		// 把引用钉到当前可用的厂级或已收工艺。
 		return s.pinFactoryProcess(ctx, id)
@@ -858,8 +858,9 @@ func factoryProjectProcessLevel(level string) bool {
 	return level == AssetLevelFactory || level == AssetLevelPersonal
 }
 
-// pinPersonalProcess 个人工程钉自己的个人工艺、本厂厂级可用工艺或已收的加密平台工艺。
-func (s *kernel) pinPersonalProcess(ctx context.Context, acc Account, id uuid.UUID) (AssetDep, error) {
+// pinPersonalProcess 个人工程钉工程主人自己的个人工艺、本厂厂级可用工艺或已收的加密平台工艺。
+// owner 是工程主人而不是操作人：超管能改别人的个人工程，示教器只把主人自己的个人工艺给主人。
+func (s *kernel) pinPersonalProcess(ctx context.Context, owner, id uuid.UUID) (AssetDep, error) {
 	// 只读本厂原件元数据，先不解开正文。
 	p, err := s.loadCheckedMeta(ctx, id)
 	// 本厂没有原件，再看是不是已收的加密平台工艺。
@@ -879,14 +880,14 @@ func (s *kernel) pinPersonalProcess(ctx context.Context, acc Account, id uuid.UU
 	if p.Status != AssetAvailable {
 		return AssetDep{}, domain.ErrAssetNotAvailable
 	}
-	// 厂级可以直接钉，个人级只限本人。
+	// 厂级可以直接钉，个人级只限工程主人的。
 	switch p.Level {
 	// 厂级可用工艺可以直接钉进个人工程。
 	case AssetLevelFactory:
-	// 个人级只允许创建人自己的。
+	// 个人级只允许工程主人自己的。
 	case AssetLevelPersonal:
-		// 别人的个人工艺不能钉。
-		if p.CreatorID != acc.ID {
+		// 不是工程主人的个人工艺不能钉，主人的示教器拉不到它。
+		if p.CreatorID != owner {
 			return AssetDep{}, domain.ErrAssetDependency
 		}
 	// 平台级原件不能钉在个人工程上。
@@ -926,7 +927,8 @@ func personalPlatformDep(r AssetReplica) bool {
 }
 
 // resolveProjectDeps 改依赖时按身份重钉当前可用修订，跟上工艺升版；工程已声明、后来停用或被云端删除的原样留着，只有新加的才拒。
-func (s *kernel) resolveProjectDeps(ctx context.Context, acc Account, level string, declared, deps []AssetDep) ([]AssetDep, error) {
+// owner 是工程主人，个人级工程按主人核个人工艺归属。
+func (s *kernel) resolveProjectDeps(ctx context.Context, owner uuid.UUID, level string, declared, deps []AssetDep) ([]AssetDep, error) {
 	// 按依赖条数准备结果，重钉后逐条放进来。
 	out := make([]AssetDep, 0, len(deps))
 	// 记下已经重钉的身份，避免同一工艺钉两次。
@@ -945,10 +947,10 @@ func (s *kernel) resolveProjectDeps(ctx context.Context, acc Account, level stri
 		var pin AssetDep
 		// 错误放到分支外面，两条钉法共用。
 		var err error
-		// 个人级按本人规则重钉，厂级走另一条。
+		// 个人级按工程主人的规则重钉，厂级走另一条。
 		if level == AssetLevelPersonal {
-			// 个人工程钉自己的工艺或厂级可用工艺。
-			pin, err = s.pinPersonalProcess(ctx, acc, d.ID)
+			// 个人工程钉主人自己的工艺或厂级可用工艺。
+			pin, err = s.pinPersonalProcess(ctx, owner, d.ID)
 			// 厂级按本厂或已收的可用工艺重钉修订。
 		} else {
 			// 把引用钉到当前可用的厂级或已收工艺。

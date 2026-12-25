@@ -128,7 +128,7 @@ func (s *Templates) ListProcessTemplates(ctx context.Context, token string) ([]C
 	// 无效就不能继续。
 	if err != nil {
 		// 读模版被拒就留审计。
-		_ = s.audit(ctx, nil, nil, nil, "get_template", KindProcess, audit.Deny)
+		s.auditAnon(ctx, nil, "get_template", KindProcess)
 		return nil, err
 	}
 	// 读当前各份，空库首次才落预置。
@@ -153,7 +153,7 @@ func (s *Templates) CreateProcessTemplate(ctx context.Context, token string, id 
 	// 无效就不能继续。
 	if err != nil {
 		// 改模版被拒就留审计。
-		_ = s.audit(ctx, nil, nil, nil, "update_template", KindProcess, audit.Deny)
+		s.auditAnon(ctx, nil, "update_template", KindProcess)
 		return ContentTemplate{}, err
 	}
 	// 记拒绝的小工具，免得每个分支重复写。
@@ -259,7 +259,7 @@ func (s *Templates) UpdateProcessTemplate(ctx context.Context, token string, id 
 	// 无效就不能继续。
 	if err != nil {
 		// 改模版被拒就留审计。
-		_ = s.audit(ctx, nil, nil, nil, "update_template", KindProcess, audit.Deny)
+		s.auditAnon(ctx, nil, "update_template", KindProcess)
 		return ContentTemplate{}, err
 	}
 	// 记拒绝的小工具，免得每个分支重复写。
@@ -344,7 +344,7 @@ func (s *Templates) DeleteProcessTemplate(ctx context.Context, token string, id 
 	// 无效就不能继续。
 	if err != nil {
 		// 改模版被拒就留审计。
-		_ = s.audit(ctx, nil, nil, nil, "update_template", KindProcess, audit.Deny)
+		s.auditAnon(ctx, nil, "update_template", KindProcess)
 		return err
 	}
 	// 读这一份当前行。

@@ -421,6 +421,33 @@ func (s *Store) AssetReferrerNames(ctx context.Context, assetID uuid.UUID, limit
 	return names, nil
 }
 
+// DeliverableReferrers 列出 deps 钉着这条工艺、本身可用、且没有别的依赖还是草稿的工程，不带正文；工艺发布后按它补通知。
+func (s *Store) DeliverableReferrers(ctx context.Context, processID uuid.UUID) ([]Asset, error) {
+	// 编成包含条件，和查有没有被引用同一口径。
+	raw, err := json.Marshal([]map[string]string{{"id": processID.String()}})
+	// 编不成条件就停，不能拿空条件去查。
+	if err != nil {
+		return nil, err
+	}
+	// 准备接住查出来的工程。
+	var rows []assetRow
+	// 还有草稿依赖的组不了包，通知了也收不到，等那条发布时再补。
+	if err := s.db.WithContext(ctx).Omit("Content").
+		Where("kind = ? AND status = ? AND deps @> ?", KindProject, AssetAvailable, raw).
+		Where("NOT EXISTS (SELECT 1 FROM jsonb_array_elements(assets.deps) d JOIN assets p ON p.id = (d->>'id')::uuid WHERE p.status = ?)", AssetDraft).
+		Order("created_at").Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	// 按行数预留结果。
+	out := make([]Asset, 0, len(rows))
+	// 逐行收成对外结果。
+	for _, row := range rows {
+		// 这一行收成资产视图，放进结果。
+		out = append(out, assetFromRow(row))
+	}
+	return out, nil
+}
+
 // guardProcessWeldKindTx 工艺要换作业类型时排他锁住本行，再在事务里复查有没有工程钉着它。
 // 和绑依赖的共享锁互斥：先绑的提交后这里看得到引用，后绑的等这里提交后读到新类型。
 func guardProcessWeldKindTx(tx *gorm.DB, row assetRow, weldKind string) error {

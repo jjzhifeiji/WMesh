@@ -45,7 +45,7 @@ func (s *Assets) DeleteFSNodes(ctx context.Context, token string, ids []uuid.UUI
 	// 无效就不能继续，不当已经登录。
 	if err != nil {
 		// 批量删被拒就留审计。
-		_ = s.audit(ctx, nil, nil, nil, "delete_fs", "batch", audit.Deny)
+		s.auditAnon(ctx, nil, "delete_fs", "batch")
 		return err
 	}
 	// 去重并去掉已被选中上级盖住的，剩下的才是真正要删的各支。

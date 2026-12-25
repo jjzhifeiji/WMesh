@@ -375,7 +375,7 @@ func (s *Templates) ListProjectTemplates(ctx context.Context, token string) ([]C
 	// 无效就不能继续，不当已经登录。
 	if err != nil {
 		// 读模版被拒就留审计。
-		_ = s.audit(ctx, nil, nil, nil, "get_template", KindProject, audit.Deny)
+		s.auditAnon(ctx, nil, "get_template", KindProject)
 		return nil, err
 	}
 	// 读当前工程各份，空库首次才落种子。
@@ -400,7 +400,7 @@ func (s *Templates) CreateProjectTemplate(ctx context.Context, token string, id 
 	// 无效就不能继续，不当已经登录。
 	if err != nil {
 		// 改模版被拒就留审计。
-		_ = s.audit(ctx, nil, nil, nil, "update_template", KindProject, audit.Deny)
+		s.auditAnon(ctx, nil, "update_template", KindProject)
 		return ContentTemplate{}, err
 	}
 	// 身份是空就按未设置处理，避免写空号。
@@ -510,7 +510,7 @@ func (s *Templates) UpdateProjectTemplate(ctx context.Context, token string, id 
 	// 无效就不能继续，不当已经登录。
 	if err != nil {
 		// 改模版被拒就留审计。
-		_ = s.audit(ctx, nil, nil, nil, "update_template", KindProject, audit.Deny)
+		s.auditAnon(ctx, nil, "update_template", KindProject)
 		return ContentTemplate{}, err
 	}
 	// 收成合法值，空或太长不要。
@@ -597,7 +597,7 @@ func (s *Templates) DeleteProjectTemplate(ctx context.Context, token string, id 
 	// 无效就不能继续，不当已经登录。
 	if err != nil {
 		// 改模版被拒就留审计。
-		_ = s.audit(ctx, nil, nil, nil, "update_template", KindProject, audit.Deny)
+		s.auditAnon(ctx, nil, "update_template", KindProject)
 		return err
 	}
 	// 按字段模版处理。

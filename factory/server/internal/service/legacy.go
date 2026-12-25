@@ -572,7 +572,7 @@ func (s *Assets) importedProjectDeps(ctx context.Context, acc Account, level, we
 		// 个人工程还能钉本人的个人工艺
 		if level == AssetLevelPersonal {
 			// 把引用钉到本人个人工艺或厂级可用工艺。
-			return s.pinPersonalProcess(ctx, acc, id)
+			return s.pinPersonalProcess(ctx, acc.ID, id)
 		}
 		// 把引用钉到当前可用的厂级或已收工艺。
 		return s.pinFactoryProcess(ctx, id)

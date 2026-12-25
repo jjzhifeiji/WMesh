@@ -4,6 +4,7 @@ package service_test
 import (
 	"bytes"
 	"context"
+	"slices"
 	"testing"
 
 	"github.com/google/uuid"
@@ -427,4 +428,176 @@ func TestPackProjectRejectsUnusableProcess(t *testing.T) {
 		// 依赖不是工艺不能组包。
 		assertNoPack(t, e, e.newFactory(t, "错依赖厂", "sa-kind"))
 	})
+}
+
+// 把工艺改回草稿，等同重新升档覆盖的效果；交回新的当前行。
+func (e latestEnv) redraft(t *testing.T, proc global.Asset, body string) global.Asset {
+	// 失败栈指到用例，避免停在夹具里面。
+	t.Helper()
+	// 直写当前行，正文换新、状态回草稿。
+	row, err := e.h.WAN.Store().UpdateAsset(e.ctx, proc.ID, proc.Revision, store.AssetWrite{
+		Name: proc.Name, Content: []byte(body), Digest: digest.Sum([]byte(body)), Copyable: proc.Copyable, Status: global.AssetDraft,
+	})
+	// 改不回草稿就停，后面都不成立。
+	if err != nil {
+		// 不符即停：改回草稿失败。
+		t.Fatal(err)
+	}
+	return row
+}
+
+// 工程停用时工艺还是草稿：停用照样送得到厂里，草稿工艺的正文不带出去。
+func TestPackDisabledProjectSkipsDraftProcess(t *testing.T) {
+	// 建好已发布的工艺和工程。
+	e := newLatestEnv(t)
+	// 登记一家厂。
+	fid := e.newFactory(t, "停用草稿厂", "sa-off-draft")
+	// 厂里先收过可用的工程，停用只补送给收过的厂。
+	if got, err := e.h.WAN.PackAssetForFactory(e.ctx, e.proj.ID, fid); err != nil || got.AssetID != e.proj.ID {
+		// 不符即停：可用工程没组出包。
+		t.Fatalf("first pack %+v %v", got, err)
+	}
+	// 工艺回到草稿，带一段没发布的正文。
+	draft := e.redraft(t, e.proc, `{"current":999}`)
+	// 停用工程，修订随之升高。
+	off, err := e.h.WAN.DisablePlatformAsset(e.ctx, e.tok, e.proj.ID, e.proj.Revision)
+	// 停用失败就停。
+	if err != nil {
+		// 不符即停：停用工程失败。
+		t.Fatal(err)
+	}
+	// 再给这家厂组包。
+	snap, err := e.h.WAN.PackAssetForFactory(e.ctx, off.ID, fid)
+	// 停用的工程必须组得出包，厂里才知道停用了。
+	if err != nil || snap.AssetID != off.ID || snap.Revision != off.Revision {
+		// 不符即停：停用没有送出去。
+		t.Fatalf("snap %+v %v", snap, err)
+	}
+	// 只该有工程自己，根的依赖也不能再写着草稿那条。
+	if len(snap.Members) != 1 || snap.Members[0].Status != global.AssetDisabled || len(snap.Members[0].Deps) != 0 {
+		// 不符即停：成员或依赖不对。
+		t.Fatalf("members %+v", snap.Members)
+	}
+	// 库里的工程行仍依赖那条工艺，组包不得动它。
+	row, err := e.h.WAN.Store().AssetByID(e.ctx, off.ID)
+	// 读不回或依赖被改了都不对。
+	if err != nil || len(row.Deps) != 1 || row.Deps[0].ID != draft.ID {
+		// 不符即停：工程行被改了。
+		t.Fatalf("row deps %+v %v", row.Deps, err)
+	}
+}
+
+// 工艺回到草稿后重新发布：被它挡着的可用工程补一次通知；还有别的草稿依赖、已停用的不通知，平常改工艺也不带出工程。
+func TestRepublishProcessRenotifiesProjects(t *testing.T) {
+	// 建好已发布的工艺和工程。
+	e := newLatestEnv(t)
+	// 要有一家有效厂，通知才有去处。
+	e.newFactory(t, "补推厂", "sa-renotify")
+	// 发布一条平台工艺，交回带摘要的当前行。
+	newProc := func(name string) global.Asset {
+		// 失败栈指到用例，避免停在夹具里面。
+		t.Helper()
+		// 新建工艺。
+		p, err := e.h.WAN.CreatePlatformProcess(e.ctx, e.tok, name, []byte(`{"current":100}`))
+		// 建不成就停。
+		if err != nil {
+			// 不符即停：新建工艺失败。
+			t.Fatal(err)
+		}
+		// 发布后工程才能依赖它。
+		if p, err = e.h.WAN.PublishPlatformAsset(e.ctx, e.tok, p.ID, p.Revision); err != nil {
+			// 不符即停：发布工艺失败。
+			t.Fatal(err)
+		}
+		return p
+	}
+	// 发布一份依赖给定工艺的平台工程。
+	newProj := func(name string, procs ...global.Asset) global.Asset {
+		// 失败栈指到用例，避免停在夹具里面。
+		t.Helper()
+		// 按给的工艺拼依赖。
+		var deps []global.AssetDep
+		// 逐条写上身份、修订和摘要。
+		for _, p := range procs {
+			// 收下这一条依赖。
+			deps = append(deps, global.AssetDep{ID: p.ID, Revision: p.Revision, Digest: p.Digest})
+		}
+		// 新建工程。
+		a, err := e.h.WAN.CreatePlatformProject(e.ctx, e.tok, name, []byte("proj"), deps)
+		// 建不成就停。
+		if err != nil {
+			// 不符即停：新建工程失败。
+			t.Fatal(err)
+		}
+		// 草稿工程本来就不下发，先发布。
+		if a, err = e.h.WAN.PublishPlatformAsset(e.ctx, e.tok, a.ID, a.Revision); err != nil {
+			// 不符即停：发布工程失败。
+			t.Fatal(err)
+		}
+		return a
+	}
+	// 另一条工艺，稍后也退回草稿。
+	other := newProc("另一条工艺")
+	// 这份工程两条都用，只发布其中一条还是组不了包。
+	both := newProj("两条都用", e.proc, other)
+	// 这份工程会被停用。
+	stopped := newProj("已停用工程", e.proc)
+	// 停用它，停用当时已经通知过。
+	if _, err := e.h.WAN.DisablePlatformAsset(e.ctx, e.tok, stopped.ID, stopped.Revision); err != nil {
+		// 不符即停：停用工程失败。
+		t.Fatal(err)
+	}
+	// 两条工艺都退回草稿。
+	draft := e.redraft(t, e.proc, `{"current":222}`)
+	// 另一条也退回草稿。
+	otherDraft := e.redraft(t, other, `{"current":333}`)
+	// 从这里才开始记指令，前面建夹具的不算。
+	bus := &syncBus{}
+	// 挂上记录总线。
+	e.h.WAN.SetBus(bus)
+	// 按先后取出闭包指令指向的资产。
+	sent := func() []string {
+		// 准备接住资产身份。
+		var ids []string
+		// 逐条收下。
+		for _, s := range bus.byType(global.CmdClosure) {
+			// 只比身份，修订另有核对。
+			ids = append(ids, s.cmd.AssetID)
+		}
+		return ids
+	}
+	// 重新发布第一条工艺。
+	pub, err := e.h.WAN.PublishPlatformAsset(e.ctx, e.tok, draft.ID, draft.Revision)
+	// 发布失败就停。
+	if err != nil {
+		// 不符即停：重新发布失败。
+		t.Fatal(err)
+	}
+	// 只该是工艺自己和被它挡着的那份工程，工艺在前。
+	if got := sent(); !slices.Equal(got, []string{pub.ID.String(), e.proj.ID.String()}) {
+		// 不符即停：漏通知或多通知了。
+		t.Fatalf("after first publish %v", got)
+	}
+	// 发布第二条工艺，两条都用的工程这时才组得齐。
+	pub2, err := e.h.WAN.PublishPlatformAsset(e.ctx, e.tok, otherDraft.ID, otherDraft.Revision)
+	// 发布失败就停。
+	if err != nil {
+		// 不符即停：发布第二条失败。
+		t.Fatal(err)
+	}
+	// 接着多出第二条工艺和两条都用的工程。
+	if got := sent(); !slices.Equal(got[2:], []string{pub2.ID.String(), both.ID.String()}) {
+		// 不符即停：漏通知或多通知了。
+		t.Fatalf("after second publish %v", got)
+	}
+	// 可用工艺平常改正文，只通知工艺自己。
+	if _, err := e.h.WAN.UpdatePlatformAssetContent(e.ctx, e.tok, pub.ID, pub.Revision, []byte(`{"current":223}`)); err != nil {
+		// 不符即停：改正文失败。
+		t.Fatal(err)
+	}
+	// 只多出工艺这一条，工程不跟着刷。
+	if got := sent(); !slices.Equal(got[4:], []string{pub.ID.String()}) {
+		// 不符即停：平常改工艺带出了工程。
+		t.Fatalf("after edit %v", got)
+	}
 }

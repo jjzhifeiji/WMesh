@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"time"
 
 	"github.com/google/uuid"
@@ -233,6 +234,24 @@ func (k *kernel) notifyAsset(ctx context.Context, a Asset) {
 	}
 	// 只推给仍有效的厂。
 	k.publishActive(ctx, Cmd{Typ: CmdClosure, AssetID: a.ID.String(), Revision: a.Revision, Kind: a.Kind})
+}
+
+// notifyUnblockedProjects 工艺发布后补通知引用它、且依赖都已发布的可用工程；厂里已有同一修订的会自己跳过。
+// 只由工艺触发，工程的通知不再往外带，不会绕回来。
+func (k *kernel) notifyUnblockedProjects(ctx context.Context, processID uuid.UUID) {
+	// 找出这次能组齐包的工程。
+	list, err := k.store.DeliverableReferrers(ctx, processID)
+	// 查不出只记日志，工艺已经发布成功；厂端重连全量补拉时还会再收。
+	if err != nil {
+		// 带上工艺身份，方便对照是哪次发布。
+		slog.Warn("list projects to renotify", "asset", processID, "err", err)
+		return
+	}
+	// 逐个通知，每个工程只发一次。
+	for _, a := range list {
+		// 和工程自己发布时发的是同一种通知。
+		k.notifyAsset(ctx, a)
+	}
 }
 
 // notifyPlatformFS 把当前平台目录推给有效厂，路径变更不必再升修订。

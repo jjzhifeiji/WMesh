@@ -95,7 +95,7 @@ func (s *Assets) AuthorizeLegacyImport(ctx context.Context, token string) (Admin
 	// 无效就不能继续，不当已经登录。
 	if err != nil {
 		// 导入被拒就留审计。
-		_ = s.audit(ctx, nil, nil, nil, "import_legacy", "wan", audit.Deny)
+		s.auditAnon(ctx, nil, "import_legacy", "wan")
 		return Admin{}, err
 	}
 	return admin, nil
@@ -488,7 +488,7 @@ func (s *Assets) insertImportedProject(ctx context.Context, token, name string, 
 	// 无效就不能继续，不当已经登录。
 	if err != nil {
 		// 建资产被拒就留审计，不写正文。
-		_ = s.audit(ctx, nil, nil, nil, "create_asset", name, audit.Deny)
+		s.auditAnon(ctx, nil, "create_asset", name)
 		return Asset{}, err
 	}
 	// 作业类型按改写后正文里的模版推断。

@@ -103,7 +103,7 @@ func (s *Assets) CreatePlatformProcessIn(ctx context.Context, token, name string
 	// 无效就不能继续，不当已经登录。
 	if err != nil {
 		// 建资产被拒就留审计，不写正文。
-		_ = s.audit(ctx, nil, nil, nil, "create_asset", name, audit.Deny)
+		s.auditAnon(ctx, nil, "create_asset", name)
 		return Asset{}, err
 	}
 	// 名字去掉首尾空白后须 1～64 字，空名或超长不入库。
@@ -165,7 +165,7 @@ func (s *Assets) CopyPlatformProcess(ctx context.Context, token string, assetID 
 	// 无效就不能继续，不当已经登录。
 	if err != nil {
 		// 建资产被拒就留审计，不写正文。
-		_ = s.audit(ctx, nil, nil, nil, "create_asset", assetID.String(), audit.Deny)
+		s.auditAnon(ctx, nil, "create_asset", assetID.String())
 		return Asset{}, err
 	}
 	// 名字去掉首尾空白后须 1～64 字，和新建同一口径。
@@ -322,7 +322,7 @@ func (s *Assets) DeletePlatformAsset(ctx context.Context, token string, assetID 
 	// 无效就不能继续，不当已经登录。
 	if err != nil {
 		// 删除被拒就留审计。
-		_ = s.audit(ctx, nil, nil, nil, "delete_asset", assetID.String(), audit.Deny)
+		s.auditAnon(ctx, nil, "delete_asset", assetID.String())
 		return err
 	}
 	// 装入并核对摘要。
@@ -508,7 +508,7 @@ func (s *Assets) GetPlatformAsset(ctx context.Context, token string, assetID uui
 	// 无效就不能继续，不当已经登录。
 	if err != nil {
 		// 读取被拒就留审计，不写正文。
-		_ = s.audit(ctx, nil, nil, nil, "get_asset", assetID.String(), audit.Deny)
+		s.auditAnon(ctx, nil, "get_asset", assetID.String())
 		return Asset{}, err
 	}
 	// 装入并核对摘要。
@@ -557,7 +557,7 @@ func (s *Assets) PromoteFromSnapshot(ctx context.Context, token string, snap Ass
 	// 无效就不能继续，不当已经登录。
 	if err != nil {
 		// 升档被拒就留审计。
-		_ = s.audit(ctx, nil, nil, &snap.SourceFactoryID, "promote_asset", snap.SourceID.String(), audit.Deny)
+		s.auditAnon(ctx, &snap.SourceFactoryID, "promote_asset", snap.SourceID.String())
 		return Asset{}, err
 	}
 	// 管理员贴来的快照仍允许明文夹具，直接走升档主体。
@@ -571,7 +571,7 @@ func (s *Assets) PromoteFactorySnapshot(ctx context.Context, token string, facto
 	// 无效就不能继续，不当已经登录。
 	if err != nil {
 		// 升档被拒就留审计，记所问的厂和资产。
-		_ = s.audit(ctx, nil, nil, &factoryID, "promote_asset", assetID.String(), audit.Deny)
+		s.auditAnon(ctx, &factoryID, "promote_asset", assetID.String())
 		return Asset{}, err
 	}
 	// 自报来源厂或资产与所问不符、正文不是过站信封，都当被篡改。
@@ -793,7 +793,7 @@ func (s *Assets) CreatePlatformProjectIn(ctx context.Context, token, name string
 	// 无效就不能继续，不当已经登录。
 	if err != nil {
 		// 建资产被拒就留审计，不写正文。
-		_ = s.audit(ctx, nil, nil, nil, "create_asset", name, audit.Deny)
+		s.auditAnon(ctx, nil, "create_asset", name)
 		return Asset{}, err
 	}
 	// 名字去掉首尾空白后须 1～64 字，空名或超长不入库。
@@ -1178,7 +1178,7 @@ func (s *kernel) mutatePlatform(ctx context.Context, token string, assetID uuid.
 	// 无效就不能继续，不当已经登录。
 	if err != nil {
 		// 被拒绝时留审计，不写口令或正文。
-		_ = s.audit(ctx, nil, nil, nil, action, assetTarget(assetID, expected), audit.Deny)
+		s.auditAnon(ctx, nil, action, assetTarget(assetID, expected))
 		return Asset{}, err
 	}
 	// 装入并核对摘要。
@@ -1213,5 +1213,10 @@ func (s *kernel) mutatePlatform(ctx context.Context, token string, assetID uuid.
 	out := stripContent(row)
 	// 通知厂端这条资产有新修订。
 	s.notifyAsset(ctx, out)
+	// 工艺从草稿发布成可用，之前被它挡着组不了包的工程要补一次通知，否则要等厂端重连才收得到。
+	if out.Kind == KindProcess && cur.Status == AssetDraft && out.Status == AssetAvailable {
+		// 工艺先通知，工程随后。
+		s.notifyUnblockedProjects(ctx, out.ID)
+	}
 	return out, nil
 }

@@ -26,7 +26,7 @@ func (s *Channel) OfferEnroll(ctx context.Context, enrollmentCode string) (Enrol
 	// 没有或已经用完就拒绝。
 	if err != nil {
 		// 认领被拒就留审计。
-		_ = s.audit(ctx, nil, nil, nil, "enroll_factory", "channel", audit.Deny)
+		s.auditAnon(ctx, nil, "enroll_factory", "channel")
 		// 建厂码不对或已用完，按这个原因拒绝。
 		if errors.Is(err, domain.ErrInvalidEnrollment) {
 			return EnrollmentOffer{}, domain.ErrInvalidEnrollment

@@ -210,7 +210,7 @@ func (s *Factories) PendingOnboarding(ctx context.Context, token string) (Pendin
 	// 只有 WAN 管理员能读待接入列表。
 	if _, err := s.RequireAdmin(ctx, token); err != nil {
 		// 读被拒就留审计。
-		_ = s.audit(ctx, nil, nil, nil, "read_onboarding", "wan", audit.Deny)
+		s.auditAnon(ctx, nil, "read_onboarding", "wan")
 		return PendingOnboarding{}, err
 	}
 	// 只取还能批准的申请。
@@ -230,7 +230,7 @@ func (s *Factories) ApproveOnboarding(ctx context.Context, token string, request
 	// 无效就不能继续。
 	if err != nil {
 		// 批准被拒就留审计。
-		_ = s.audit(ctx, nil, nil, nil, "approve_onboarding", requestID.String(), audit.Deny)
+		s.auditAnon(ctx, nil, "approve_onboarding", requestID.String())
 		return OnboardingRequest{}, err
 	}
 	// 管理员改了厂名才校验，没改就用现场填的。
@@ -299,7 +299,7 @@ func (s *Factories) RejectOnboarding(ctx context.Context, token string, requestI
 	// 无效就不能继续。
 	if err != nil {
 		// 拒绝被拒就留审计。
-		_ = s.audit(ctx, nil, nil, nil, "reject_onboarding", requestID.String(), audit.Deny)
+		s.auditAnon(ctx, nil, "reject_onboarding", requestID.String())
 		return OnboardingRequest{}, err
 	}
 	// 拒绝这条申请，已处理或已过期就停。

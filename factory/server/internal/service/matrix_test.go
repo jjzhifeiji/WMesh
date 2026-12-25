@@ -362,7 +362,7 @@ func TestMatrix(t *testing.T) {
 	// 验收管理员能看全厂报表
 	run("8.2", func(t *testing.T) {
 		// 拉报表失败就停，避免带着错误继续验
-		if _, err := facA.ListWeldReport(ctx, oa.tok, "org", nil, nil, time.UTC); err != nil {
+		if _, err := facA.ListWeldReport(ctx, oa.tok, "org", factory.WeldRunQuery{}, time.UTC); err != nil {
 			// 拉报表失败就把原因打出并停掉本例
 			t.Fatal(err)
 		}

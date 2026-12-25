@@ -205,7 +205,7 @@ func (s *Auth) Logout(ctx context.Context, token string) error {
 	// 这一步失败就停，避免留下半截。
 	if err != nil {
 		// 没找到会话也记拒绝。
-		_ = s.audit(ctx, nil, nil, nil, "logout", "wan", audit.Deny)
+		s.auditAnon(ctx, nil, "logout", "wan")
 		return domain.ErrUnauthorized
 	}
 	// 删掉这条会话。

@@ -6,6 +6,8 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/google/uuid"
+
 	"wmesh/global/internal/platform/audit"
 	"wmesh/global/internal/platform/domain"
 	"wmesh/global/internal/service"
@@ -92,5 +94,86 @@ func TestPollReadsSkipAllowAudit(t *testing.T) {
 	if denies != 1 {
 		// 不符即停：把实际条数打出来。
 		t.Fatalf("read_directory deny rows %d want 1", denies)
+	}
+}
+
+// 匿名反复调管理接口，审计只写到上限就不再长；登录失败、有身份的拒绝仍照写。
+func TestAnonymousDenyAuditIsCapped(t *testing.T) {
+	// 准备本测上下文，没有它库和服务都开不了。
+	ctx := context.Background()
+	// 起云端库和服务，起不来整段验收作废。
+	h := New(t)
+	// 立云端管理员失败就停，后面要用它的会话。
+	if err := h.WAN.BootstrapAdmin(ctx, "w", "wan-secret"); err != nil {
+		// 不符即停：立云端管理员失败。
+		t.Fatal(err)
+	}
+	// 登录拿会话，核对有身份的拒绝要用。
+	tok, err := h.WAN.Login(ctx, "w", "wan-secret")
+	// 登录失败就停。
+	if err != nil {
+		// 不符即停：登录拿会话失败。
+		t.Fatal(err)
+	}
+	// 数某个动作的拒绝条数。
+	denies := func(action string) int {
+		// 失败栈指到用例，避免停在夹具里面。
+		t.Helper()
+		// 读全量审计。
+		rows, err := h.WAN.ListAudit(ctx)
+		// 读不到就无法核对。
+		if err != nil {
+			// 不符即停：读审计失败。
+			t.Fatal(err)
+		}
+		// 从零数起。
+		n := 0
+		// 逐行看，只数这个动作的拒绝。
+		for _, row := range rows {
+			// 动作和结果都对上才算。
+			if row.Action == action && row.Result == audit.Deny {
+				// 再记一条。
+				n++
+			}
+		}
+		return n
+	}
+	// 匿名换着入口和厂编号连刷三百轮。
+	for range 300 {
+		// 登出没有会话要被拒。
+		if err := h.WAN.Logout(ctx, "nope"); !errors.Is(err, domain.ErrUnauthorized) {
+			// 不符即停：匿名登出没被拒。
+			t.Fatalf("logout: %v", err)
+		}
+		// 每次换一个厂编号，也绕不开总闸。
+		if _, err := h.WAN.DeleteFactory(ctx, "", uuid.New()); !errors.Is(err, domain.ErrUnauthorized) {
+			// 不符即停：匿名删厂没被拒。
+			t.Fatalf("delete factory: %v", err)
+		}
+	}
+	// 六百次被拒只该留下头一批，刷的时候可能补进来几条，另留一点余量。
+	if n := denies("logout") + denies("delete_factory"); n < 100 || n > 150 {
+		// 不符即停：没封住，或一开始就没记。
+		t.Fatalf("anonymous deny rows %d", n)
+	}
+	// 匿名把名额用光以后，输错密码仍要留痕。
+	if _, err := h.WAN.Login(ctx, "w", "wrong-secret"); err == nil {
+		// 不符即停：错密码登录成功。
+		t.Fatal("wrong password accepted")
+	}
+	// 登录失败要有一条。
+	if n := denies("login"); n != 1 {
+		// 不符即停：登录失败没留痕。
+		t.Fatalf("login deny rows %d", n)
+	}
+	// 管理员停用一条不存在的资产，被拒也要留痕。
+	if _, err := h.WAN.DisablePlatformAsset(ctx, tok, uuid.New(), 1); err == nil {
+		// 不符即停：不存在的资产停用成功。
+		t.Fatal("missing asset disabled")
+	}
+	// 有身份的拒绝要有一条。
+	if n := denies("disable_asset"); n != 1 {
+		// 不符即停：有身份的拒绝没留痕。
+		t.Fatalf("disable_asset deny rows %d", n)
 	}
 }

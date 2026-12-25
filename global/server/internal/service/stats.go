@@ -160,7 +160,7 @@ func (s *Stats) ListWeldReports(ctx context.Context, token, factoryID string, fr
 	// 无效就不能继续，不当已经登录。
 	if err != nil {
 		// 看汇总被拒就留审计。
-		_ = s.audit(ctx, nil, nil, nil, "list_weld_reports", "wan", audit.Deny)
+		s.auditAnon(ctx, nil, "list_weld_reports", "wan")
 		return nil, err
 	}
 	// 先不限定工厂，传入身份再收窄查询。

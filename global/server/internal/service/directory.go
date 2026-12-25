@@ -46,7 +46,7 @@ func (s *Factories) CreateFactory(ctx context.Context, token, name, saLogin, saD
 	// 无效就不能继续，不当已经登录。
 	if err != nil {
 		// 建厂被拒就留审计，不写建厂码。
-		_ = s.audit(ctx, nil, nil, nil, "create_factory", name, audit.Deny)
+		s.auditAnon(ctx, nil, "create_factory", name)
 		return CreatedFactory{}, err
 	}
 	// 超管登录名先规范，落库和厂端认领用同一个名字。
@@ -89,7 +89,7 @@ func (s *Factories) IssueInitialSuperAdmin(ctx context.Context, token string, fa
 	// 无效就不能继续，不当已经登录。
 	if err != nil {
 		// 下发初始超管被拒就留审计。
-		_ = s.audit(ctx, nil, nil, &factoryID, "issue_initial_sa", factoryID.String(), audit.Deny)
+		s.auditAnon(ctx, &factoryID, "issue_initial_sa", factoryID.String())
 		return err
 	}
 	// 下发初始超管被拒就留审计。
@@ -118,7 +118,7 @@ func (s *Factories) Directory(ctx context.Context, token string) (Directory, err
 	// 无效就不能继续，不当已经登录。
 	if err != nil {
 		// 读名录被拒就留审计。
-		_ = s.audit(ctx, nil, nil, nil, "read_directory", "wan", audit.Deny)
+		s.auditAnon(ctx, nil, "read_directory", "wan")
 		return Directory{}, err
 	}
 	// 只取工厂名录，不含密码。
@@ -150,7 +150,7 @@ func (s *Factories) DeleteFactory(ctx context.Context, token string, factoryID u
 	// 无效就不能继续，不当已经登录。
 	if err != nil {
 		// 删厂被拒就留审计。
-		_ = s.audit(ctx, nil, nil, &factoryID, "delete_factory", factoryID.String(), audit.Deny)
+		s.auditAnon(ctx, &factoryID, "delete_factory", factoryID.String())
 		return nil, err
 	}
 	// 按工厂名录处理。
@@ -223,7 +223,7 @@ func (s *Factories) setStatus(ctx context.Context, token string, factoryID uuid.
 	// 无效就不能继续，不当已经登录。
 	if err != nil {
 		// 被拒绝时留审计，不写口令或正文。
-		_ = s.audit(ctx, nil, nil, &factoryID, action, factoryID.String(), audit.Deny)
+		s.auditAnon(ctx, &factoryID, action, factoryID.String())
 		return Factory{}, err
 	}
 	// 写入治理状态并升高修订，原状态取行锁下读到的，并发启停不判错。

@@ -52,7 +52,7 @@ func (s *Clients) RegisterClient(ctx context.Context, token, name string, client
 	// 无效就不能继续，不当已经登录。
 	if err != nil {
 		// 登记设备被拒就留审计。
-		_ = s.audit(ctx, nil, nil, nil, "register_client", name, audit.Deny)
+		s.auditAnon(ctx, nil, "register_client", name)
 		return Client{}, err
 	}
 	// 收成合法值，空或太长不要。
@@ -120,7 +120,7 @@ func (s *Clients) BindClient(ctx context.Context, token string, clientID, factor
 	// 无效就不能继续，不当已经登录。
 	if err != nil {
 		// 分厂被拒就留审计。
-		_ = s.audit(ctx, nil, nil, &factoryID, "bind_client", clientID.String(), audit.Deny)
+		s.auditAnon(ctx, &factoryID, "bind_client", clientID.String())
 		return Client{}, err
 	}
 	// 身份是空就按未设置处理，避免写空号。
@@ -238,7 +238,7 @@ func (s *Clients) AssignClient(ctx context.Context, token string, clientID, fact
 	// 无效就不能继续，不当已经登录。
 	if err != nil {
 		// 分厂被拒就留审计。
-		_ = s.audit(ctx, nil, nil, &factoryID, "bind_client", clientID.String(), audit.Deny)
+		s.auditAnon(ctx, &factoryID, "bind_client", clientID.String())
 		return Client{}, err
 	}
 	// 目标厂不在名录或已注销就拒绝，停用的照常可分。
@@ -277,7 +277,7 @@ func (s *Clients) RenameClient(ctx context.Context, token string, clientID uuid.
 	// 无效就不能继续，不当已经登录。
 	if err != nil {
 		// 改设备名被拒就留审计。
-		_ = s.audit(ctx, nil, nil, nil, "rename_client", clientID.String(), audit.Deny)
+		s.auditAnon(ctx, nil, "rename_client", clientID.String())
 		return Client{}, err
 	}
 	// 收成合法值，空或太长不要。
@@ -312,7 +312,7 @@ func (s *Clients) RebindClient(ctx context.Context, token string, clientID, fact
 	// 无效就不能继续，不当已经登录。
 	if err != nil {
 		// 改绑被拒就留审计。
-		_ = s.audit(ctx, nil, nil, &factoryID, "rebind_client", clientID.String(), audit.Deny)
+		s.auditAnon(ctx, &factoryID, "rebind_client", clientID.String())
 		return Client{}, err
 	}
 	// 改到已注销的厂设备哪都用不了，先拒绝；停用的照常可改。
@@ -345,7 +345,7 @@ func (s *Clients) UnassignClient(ctx context.Context, token string, clientID uui
 	// 无效就不能继续，不当已经登录。
 	if err != nil {
 		// 收回被拒就留审计。
-		_ = s.audit(ctx, nil, nil, nil, "unbind_client", clientID.String(), audit.Deny)
+		s.auditAnon(ctx, nil, "unbind_client", clientID.String())
 		return Client{}, err
 	}
 	// 已绑定才能收回，修订升高；原厂取行锁下读到的，并发改绑不作废错厂。

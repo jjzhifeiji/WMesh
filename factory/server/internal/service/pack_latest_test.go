@@ -135,6 +135,77 @@ func TestAcceptProjectWithLatestProcessOldFactory(t *testing.T) {
 	}
 }
 
+// 云端停用工程时工艺还是草稿，停用包里就没有那条工艺：厂端照收、不反复重拉、已收的工艺还在；重新启用的整包照样收得下。
+func TestAcceptDisabledProjectWithoutProcess(t *testing.T) {
+	// 准备无取消的上下文，后面每次调用都挂在上面。
+	ctx := context.Background()
+	// 拉起隔离厂库，起不来说明测试库还没就绪。
+	h := New(t)
+	// 建厂，失败则没有厂可测。
+	seed, fac, err := h.Provision(ctx, "sa", "超管")
+	// 建厂失败就停，否则后面没有可靠结果。
+	if err != nil {
+		// 把建厂的错误打出来并停住，避免继续往下验。
+		t.Fatal(err)
+	}
+	// 记下本厂标识，下发的快照要指到这家厂。
+	fid := seed.ID
+	// 收下一份工程包，收不下或收完仍说没有都停。
+	accept := func(root factory.ClosureMember, rest ...factory.ClosureMember) {
+		// 失败栈指到用例。
+		t.Helper()
+		// 按云端组包的样子送达。
+		if err := fac.AcceptPlatformDelivery(ctx, sealSnap(factory.KindProject, root, rest, &fid, nil)); err != nil {
+			// 把验收的错误打出来并停住。
+			t.Fatalf("accept r%d: %v", root.Revision, err)
+		}
+		// 判重应为已有，否则会循环重拉。
+		if ok, err := fac.HasPlatformDelivery(ctx, root.ID, root.Revision); err != nil || !ok {
+			// 把判重结果打出来并停住。
+			t.Fatalf("has r%d: %v %v", root.Revision, ok, err)
+		}
+	}
+	// 工艺和引用它的可用工程。
+	proc := latestProc(id.New(), 1, `{"current":211}`, true)
+	// 工程第一修订。
+	proj := latestProj(id.New(), proc)
+	// 先收可用的整包。
+	accept(proj, proc)
+	// 停用升一个修订，依赖被略过。
+	off := proj
+	// 停用包的状态、修订和空依赖。
+	off.Status, off.Revision, off.Deps = factory.AssetDisabled, 2, []factory.AssetDep{}
+	// 收停用包。
+	accept(off)
+	// 厂里这份工程要变成停用。
+	row, err := fac.Store().LatestReplica(ctx, proj.ID)
+	// 还是可用就说明停用没落地。
+	if err != nil || row.Revision != 2 || row.Status != factory.AssetDisabled {
+		// 把实际值打出来并停住。
+		t.Fatalf("project r%d %s %v", row.Revision, row.Status, err)
+	}
+	// 少带的那条工艺不能被当成撤回。
+	kept, err := fac.Store().LatestReplica(ctx, proc.ID)
+	// 读不到或状态变了都算误删。
+	if err != nil || kept.Revision != 1 || kept.Status != factory.AssetAvailable {
+		// 把实际值打出来并停住。
+		t.Fatalf("process r%d %s %v", kept.Revision, kept.Status, err)
+	}
+	// 重新启用前厂里没有第三修订，通道会去拉。
+	if ok, err := fac.HasPlatformDelivery(ctx, proj.ID, 3); err != nil || ok {
+		// 说已有就收不到重新启用。
+		t.Fatalf("has r3 %v %v", ok, err)
+	}
+	// 工艺已重新发布成第二修订，工程重新启用成第三修订。
+	pub := latestProc(proc.ID, 2, `{"current":233}`, true)
+	// 整包的根依赖写成工艺当前版。
+	on := latestProj(proj.ID, pub)
+	// 重新启用又升一个修订。
+	on.Revision = 3
+	// 收重新启用的整包。
+	accept(on, pub)
+}
+
 // 工程副本已在、声明的旧修订却没收到（上回收到一半），又已有更高修订：补收后判重为已有，不循环重拉。
 func TestHasPlatformDeliveryAcceptsHigherDep(t *testing.T) {
 	// 准备无取消的上下文，后面每次调用都挂在上面。

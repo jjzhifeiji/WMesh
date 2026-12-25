@@ -100,7 +100,7 @@ func (s *Assets) CreateFSFolder(ctx context.Context, token string, parentID uuid
 	// 无效就不能继续，不当已经登录。
 	if err != nil {
 		// 建文件夹被拒就留审计。
-		_ = s.audit(ctx, nil, nil, nil, "create_fs_folder", name, audit.Deny)
+		s.auditAnon(ctx, nil, "create_fs_folder", name)
 		return FSNode{}, err
 	}
 	// 按目录节点处理。
@@ -139,7 +139,7 @@ func (s *Assets) RenameFSNode(ctx context.Context, token string, nodeID uuid.UUI
 	// 无效就不能继续，不当已经登录。
 	if err != nil {
 		// 改目录名被拒就留审计。
-		_ = s.audit(ctx, nil, nil, nil, "rename_fs", nodeID.String(), audit.Deny)
+		s.auditAnon(ctx, nil, "rename_fs", nodeID.String())
 		return FSNode{}, err
 	}
 	// 按目录节点处理。
@@ -180,7 +180,7 @@ func (s *Assets) MoveFSNode(ctx context.Context, token string, nodeID, parentID 
 	// 无效就不能继续，不当已经登录。
 	if err != nil {
 		// 移动被拒就留审计。
-		_ = s.audit(ctx, nil, nil, nil, "move_fs", nodeID.String(), audit.Deny)
+		s.auditAnon(ctx, nil, "move_fs", nodeID.String())
 		return FSNode{}, err
 	}
 	// 挪到新位置，失败就不能继续。
@@ -227,7 +227,7 @@ func (s *Assets) CopyFSNode(ctx context.Context, token string, nodeID, destID uu
 	// 无效就不能继续，不当已经登录。
 	if err != nil {
 		// 复制目录被拒就留审计。
-		_ = s.audit(ctx, nil, nil, nil, "copy_fs", nodeID.String(), audit.Deny)
+		s.auditAnon(ctx, nil, "copy_fs", nodeID.String())
 		return FSNode{}, err
 	}
 	// 按目录节点处理。
@@ -440,7 +440,7 @@ func (s *Assets) DeleteFSNode(ctx context.Context, token string, nodeID uuid.UUI
 	// 无效就不能继续，不当已经登录。
 	if err != nil {
 		// 删目录被拒就留审计。
-		_ = s.audit(ctx, nil, nil, nil, "delete_fs", nodeID.String(), audit.Deny)
+		s.auditAnon(ctx, nil, "delete_fs", nodeID.String())
 		return err
 	}
 	// 按目录节点处理。

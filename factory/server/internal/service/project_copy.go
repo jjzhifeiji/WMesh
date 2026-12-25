@@ -204,7 +204,7 @@ func (s *kernel) pinProjectProcess(ctx context.Context, acc Account, level strin
 	// 个人工程按本人规则钉。
 	if level == AssetLevelPersonal {
 		// 个人工程钉自己的工艺、厂级可用工艺或加密平台工艺。
-		return s.pinPersonalProcess(ctx, acc, id)
+		return s.pinPersonalProcess(ctx, acc.ID, id)
 	}
 	// 厂级工程钉本厂可用或已收工艺。
 	return s.pinFactoryProcess(ctx, id)

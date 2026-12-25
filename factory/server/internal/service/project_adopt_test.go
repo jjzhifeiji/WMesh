@@ -215,6 +215,46 @@ func TestAdoptLeavesOtherLevelsAlone(t *testing.T) {
 	}
 }
 
+// 超管改别人的个人工程依赖按工程主人核：主人自己的个人工艺留得住、能新加，超管自己的挂不进去。
+func TestAdminEditsPersonalProjectDepsByOwner(t *testing.T) {
+	// 开厂建人。
+	e := newAdoptEnv(t)
+	// 主人的两条个人工艺。
+	first := e.personal(t, e.owner.tok, "主人工艺一")
+	// 第二条留给超管新加。
+	second := e.personal(t, e.owner.tok, "主人工艺二")
+	// 超管自己的个人工艺。
+	admins := e.personal(t, e.sa, "超管工艺")
+	// 主人的个人工程引用第一条。
+	proj, err := e.fac.CreatePersonalProject(e.ctx, e.owner.tok, factory.WorkContext{}, "主人工程", encWeldBody(first.ID), nil)
+	// 建失败就停。
+	if err != nil {
+		// 把错误打出来。
+		t.Fatal(err)
+	}
+	// 收成一条依赖。
+	dep := func(a factory.Asset) factory.AssetDep {
+		return factory.AssetDep{ID: a.ID, Revision: a.Revision, Digest: a.Digest}
+	}
+	// 超管留着原有的，再加主人的第二条。
+	next, err := e.fac.SetProjectDeps(e.ctx, e.sa, proj.ID, proj.Revision, []factory.AssetDep{dep(first), dep(second)})
+	// 主人自己的个人工艺不该挡住保存。
+	if err != nil || len(next.Deps) != 2 || next.Deps[0].ID != first.ID || next.Deps[1].ID != second.ID {
+		// 把结果打出来。
+		t.Fatalf("owner deps %+v %v", next.Deps, err)
+	}
+	// 超管自己的个人工艺主人拿不到，挂进来要拒。
+	if _, err := e.fac.SetProjectDeps(e.ctx, e.sa, next.ID, next.Revision, []factory.AssetDep{dep(first), dep(admins)}); !errors.Is(err, domain.ErrAssetDependency) {
+		// 把结果打出来。
+		t.Fatalf("admin personal dep: %v", err)
+	}
+	// 主人自己改照旧能成。
+	if _, err := e.fac.SetProjectDeps(e.ctx, e.owner.tok, next.ID, next.Revision, []factory.AssetDep{dep(first)}); err != nil {
+		// 把结果打出来。
+		t.Fatalf("owner edit: %v", err)
+	}
+}
+
 // 网页保存的三步（先改依赖、再改正文、再改依赖）手里都是旧身份，只复制一份，最后都对回副本。
 func TestAdoptWebSaveSteps(t *testing.T) {
 	// 开厂建人。

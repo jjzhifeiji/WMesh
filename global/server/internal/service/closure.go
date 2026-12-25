@@ -134,6 +134,7 @@ func closureTarget(snap ClosureSnapshot) string {
 }
 
 // packPlatform 组可用或停用平台级闭包；草稿不能组。依赖按身份取当前版，同修订工程再组时总摘要可能变化，厂端按工程修订判重，不因此重推。
+// 依赖里有草稿：可用工程整包拒绝；停用工程略过那条照组，停用必须送得到厂里，草稿正文不带出去。
 func (s *Closure) packPlatform(ctx context.Context, root Asset) (ClosureSnapshot, error) {
 	// 草稿不能组包；停用条仍可补送。
 	if root.Status != AssetAvailable && root.Status != AssetDisabled {
@@ -161,6 +162,10 @@ func (s *Closure) packPlatform(ctx context.Context, root Asset) (ClosureSnapshot
 		}
 		// 当前行是草稿就拒绝：重新升档覆盖的正文没发布，不能跟着工程外发；停用的已发布过，照给。
 		if p.Status != AssetAvailable && p.Status != AssetDisabled {
+			// 停用的工程到厂里不再使用，少这条工艺不碍事；重新启用会升修订再发整包。
+			if root.Status == AssetDisabled {
+				continue
+			}
 			return ClosureSnapshot{}, domain.ErrAssetNotAvailable
 		}
 		// 把这一项接进结果。
@@ -170,8 +175,8 @@ func (s *Closure) packPlatform(ctx context.Context, root Asset) (ClosureSnapshot
 	}
 	// 先收成根成员，只改快照这份，库里的工程行和修订不动。
 	head := memberFromAsset(root)
-	// 工艺没有依赖，别把空切片写成新值。
-	if len(deps) > 0 {
+	// 工艺没有依赖，别把空切片写成新值；停用工程的依赖全被略过时也要换成空的，成员和依赖才对得上。
+	if len(root.Deps) > 0 {
 		// 根的依赖换成当前版，厂端验收按它对成员。
 		head.Deps = deps
 	}

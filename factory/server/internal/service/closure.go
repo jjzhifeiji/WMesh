@@ -447,7 +447,8 @@ func (s *Closure) SetProjectDeps(ctx context.Context, token string, assetID uuid
 			}
 		}
 		// 按身份重钉当前可用修订，跟上工艺升版；已声明的停用或云端已删工艺原样留着。
-		resolved, err := s.resolveProjectDeps(ctx, acc, cur.Level, cur.Deps, wanted)
+		// 归属按工程主人核：超管改别人的个人工程时，主人的个人工艺要留得住，超管自己的不能挂进去。
+		resolved, err := s.resolveProjectDeps(ctx, cur.CreatorID, cur.Level, cur.Deps, wanted)
 		// 有一条重钉失败则整份依赖不改。
 		if err != nil {
 			return store.AssetWrite{}, err
