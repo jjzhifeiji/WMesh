@@ -21,6 +21,7 @@ type legacyFileReq struct {
 	Rename    bool   `json:"rename"`    // 本份同名按路径另起
 	WeldKind  string `json:"weldKind"`  // 重试工艺时带回的作业类型，可空
 	Suffix    string `json:"suffix"`    // 重试工艺时带回的名字后缀，可空
+	TargetID  string `json:"targetId"`  // 单条覆盖时带回的资产身份，可空
 }
 
 // 一批旧工艺和工程，以及同名时怎么处理。
@@ -63,12 +64,12 @@ func (h *Handler) importLegacy(w http.ResponseWriter, r *http.Request) {
 		// 逐份收进旧工艺，路径问题由业务拒绝。
 		for _, f := range req.Processes {
 			// 把文本收成字节再交给业务。
-			in.Processes = append(in.Processes, service.LegacyFile{Path: f.Path, Name: f.Name, Content: []byte(f.Content), Overwrite: f.Overwrite, Rename: f.Rename, WeldKind: f.WeldKind, Suffix: f.Suffix})
+			in.Processes = append(in.Processes, service.LegacyFile{Path: f.Path, Name: f.Name, Content: []byte(f.Content), Overwrite: f.Overwrite, Rename: f.Rename, WeldKind: f.WeldKind, Suffix: f.Suffix, TargetID: f.TargetID})
 		}
 		// 逐份收进旧工程，缺路径则整批拒绝。
 		for _, f := range req.Projects {
 			// 把文本收成字节再交给业务。
-			in.Projects = append(in.Projects, service.LegacyFile{Path: f.Path, Name: f.Name, Content: []byte(f.Content), Overwrite: f.Overwrite, Rename: f.Rename})
+			in.Projects = append(in.Projects, service.LegacyFile{Path: f.Path, Name: f.Name, Content: []byte(f.Content), Overwrite: f.Overwrite, Rename: f.Rename, TargetID: f.TargetID})
 		}
 		// 导入旧工艺和工程，缺路径的工程拒绝。
 		out, err := svc.Assets.ImportLegacy(r.Context(), bearer(r), in)

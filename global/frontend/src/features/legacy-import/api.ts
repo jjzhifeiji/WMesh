@@ -10,6 +10,7 @@ export type LegacyFile = {
   rename?: boolean; // 本份按路径重命名
   weldKind?: string; // 重试工艺时带回的作业类型，只处理这一份
   suffix?: string; // 和作业类型一起带回的名字后缀
+  targetId?: string; // 单条覆盖时带回的资产身份，只写这一条
 };
 
 export type LegacyReject = {
@@ -17,6 +18,7 @@ export type LegacyReject = {
   reason: string; // 英文原因
   weldKind?: string; // 工艺按哪种作业类型那份；工程或不限类型时没有
   suffix?: string; // 那份工艺名字后接的作业类型后缀
+  assetId?: string; // 跳过时沿用的那条资产身份，单条覆盖时原样带回
 };
 
 export type LegacyImportResult = {

@@ -912,8 +912,12 @@ func TestImportLegacyRetrySplitCopy(t *testing.T) {
 	}
 	// 逐行核对两份都在。
 	for _, want := range wantSame {
-		// 少了哪一行就停，说明跳过行没带上类型。
-		if !slices.Contains(same.Skipped, want) {
+		// 少了哪一行就停，说明跳过行没带上类型；沿用的身份每次不同，不参与比对。
+		if !slices.ContainsFunc(same.Skipped, func(r service.LegacyReject) bool {
+			// 去掉身份再和预期整行比。
+			r.AssetID = ""
+			return r == want
+		}) {
 			// 断言没通过就停，结果和这条用例的预期不一致。
 			t.Fatalf("same skipped %+v want %+v", same.Skipped, want)
 		}
@@ -927,8 +931,8 @@ func TestImportLegacyRetrySplitCopy(t *testing.T) {
 		// 断言没通过就停，结果和这条用例的预期不一致。
 		t.Fatalf("diff %+v %v", diff, err)
 	}
-	// 多层那份的跳过行，带多层类型和后缀。
-	multiRow := service.LegacyReject{Path: proc.Path, Reason: "name exists, content differs", WeldKind: store.WeldKindMultilayer, Suffix: "-多层"}
+	// 多层那份的跳过行，带多层类型、后缀和沿用的那条身份。
+	multiRow := service.LegacyReject{Path: proc.Path, Reason: "name exists, content differs", WeldKind: store.WeldKindMultilayer, Suffix: "-多层", AssetID: multiCopy.ID.String()}
 	// 没有这一行就停，网页没法单独重试多层那份。
 	if !slices.Contains(diff.Skipped, multiRow) {
 		// 断言没通过就停，结果和这条用例的预期不一致。
@@ -1309,5 +1313,195 @@ func TestImportLegacyRejectReasonHidesInternal(t *testing.T) {
 			// 不符即停：拒绝原因漏了库原文或业务原话变了。
 			t.Fatalf("reject %s: %q want %q", r.Path, r.Reason, want[r.Path])
 		}
+	}
+}
+
+// legacySkipRow 取出某路径的跳过条目，没有就停测。
+func legacySkipRow(t *testing.T, list []service.LegacyReject, path string) service.LegacyReject {
+	// 标成辅助函数，失败行号指到调用处。
+	t.Helper()
+	// 逐条找这个路径的跳过条目。
+	for _, r := range list {
+		// 路径对上就是它。
+		if r.Path == path {
+			return r
+		}
+	}
+	// 没有这条说明这份没被跳过。
+	t.Fatalf("no skipped row %s in %+v", path, list)
+	return service.LegacyReject{}
+}
+
+// 同名不同路径的两份工艺，对占路径名那份单条覆盖，只改它自己，不改留原名那条。
+func TestImportLegacyRetryOverwriteTargetProcess(t *testing.T) {
+	// 准备本测上下文，没有它库和服务都开不了。
+	ctx := context.Background()
+	// 起云端库和服务，起不来整段验收作废。
+	h := New(t)
+	// 立云端超管失败就停，立不住后面没有人能登录。
+	if err := h.WAN.BootstrapAdmin(ctx, "w", "wan-secret"); err != nil {
+		// 不符即停：立云端超管失败。
+		t.Fatal(err)
+	}
+	// 登录拿会话，没有票后面接口都进不去。
+	tok, err := h.WAN.Login(ctx, "w", "wan-secret")
+	// 登录拿会话失败就停，没有票后面接口都进不去。
+	if err != nil {
+		// 不符即停：登录拿会话失败。
+		t.Fatal(err)
+	}
+	// 两份同名不同路径的工艺，排序后前一份留原名，后一份用路径名。
+	a := service.LegacyFile{Path: "A/1K.json", Content: []byte(`{"name":"1K","current":100}`)}
+	// 后一份首导时电流 200。
+	b := service.LegacyFile{Path: "B/1K.json", Content: []byte(`{"name":"1K","current":200}`)}
+	// 首导两份都应新建。
+	first, err := h.WAN.ImportLegacy(ctx, tok, service.LegacyImport{Processes: []service.LegacyFile{a, b}})
+	// 导入失败或条数不对就停，后面没有可比的身份。
+	if err != nil || len(first.Processes) != 2 || first.Processes[0].Name != "1K" || first.Processes[1].Name != "B/1K" {
+		// 断言没通过就停，结果和这条用例的预期不一致。
+		t.Fatalf("first %+v %v", first, err)
+	}
+	// 留原名那条和占路径名那条的身份。
+	origID, pathID := first.Processes[0].ID, first.Processes[1].ID
+	// 改了占路径名那份的内容。
+	b.Content = []byte(`{"name":"1K","current":300}`)
+	// 跳过同名再导，改过的那份应按同名跳过。
+	again, err := h.WAN.ImportLegacy(ctx, tok, service.LegacyImport{Processes: []service.LegacyFile{a, b}})
+	// 导入失败或没按预期跳过两份就停。
+	if err != nil || len(again.Processes) != 0 || len(again.Skipped) != 2 {
+		// 断言没通过就停，结果和这条用例的预期不一致。
+		t.Fatalf("again %+v %v", again, err)
+	}
+	// 没改的那份按内容沿用，带回的应是留原名那条。
+	if r := legacySkipRow(t, again.Skipped, a.Path); r.Reason != "same content" || r.AssetID != origID.String() {
+		// 断言没通过就停，结果和这条用例的预期不一致。
+		t.Fatalf("skip a %+v", r)
+	}
+	// 改过的那份的跳过条目，带回的应是占路径名那条的身份。
+	row := legacySkipRow(t, again.Skipped, b.Path)
+	// 原因或身份不对说明跳过行没带回当时对到的那条。
+	if row.Reason != "name exists, content differs" || row.AssetID != pathID.String() {
+		// 断言没通过就停，结果和这条用例的预期不一致。
+		t.Fatalf("skip b %+v", row)
+	}
+	// 带一个不存在的目标身份覆盖，应拒绝这一份，不退回按名字找。
+	bad, err := h.WAN.ImportLegacy(ctx, tok, service.LegacyImport{Processes: []service.LegacyFile{
+		{Path: b.Path, Content: b.Content, Overwrite: true, WeldKind: row.WeldKind, Suffix: row.Suffix, TargetID: uuid.NewString()},
+	}})
+	// 没拒绝或原因不对就停，说明无效目标被当成按名字覆盖了。
+	if err != nil || len(bad.Processes) != 0 || len(bad.Rejected) != 1 || bad.Rejected[0].Reason != "invalid target" {
+		// 断言没通过就停，结果和这条用例的预期不一致。
+		t.Fatalf("bad target %+v %v", bad, err)
+	}
+	// 照前端的做法只重发这一份，带回跳过行的身份并覆盖。
+	over, err := h.WAN.ImportLegacy(ctx, tok, service.LegacyImport{Processes: []service.LegacyFile{
+		{Path: b.Path, Content: b.Content, Overwrite: true, WeldKind: row.WeldKind, Suffix: row.Suffix, TargetID: row.AssetID},
+	}})
+	// 覆盖失败或改到别的身份就停，说明又按原名找了。
+	if err != nil || len(over.Processes) != 1 || over.Processes[0].ID != pathID || over.Processes[0].Name != "B/1K" {
+		// 断言没通过就停，结果和这条用例的预期不一致。
+		t.Fatalf("over %+v %v", over, err)
+	}
+	// 读回占路径名那条，正文应是新内容。
+	pathBody, err := h.WAN.ReadPlatformAssetContent(ctx, tok, pathID)
+	// 读失败或正文没换就停。
+	if err != nil || !bytes.Contains(pathBody, []byte(`300`)) {
+		// 断言没通过就停，结果和这条用例的预期不一致。
+		t.Fatalf("path body %s %v", pathBody, err)
+	}
+	// 读回留原名那条，正文不能被改。
+	origBody, err := h.WAN.ReadPlatformAssetContent(ctx, tok, origID)
+	// 读失败或正文被改就停，说明覆盖串到了原名那条。
+	if err != nil || !bytes.Contains(origBody, []byte(`100`)) || bytes.Contains(origBody, []byte(`300`)) {
+		// 断言没通过就停，结果和这条用例的预期不一致。
+		t.Fatalf("orig body %s %v", origBody, err)
+	}
+}
+
+// 同名不同路径的两份工程，对占路径名那份单条覆盖，只改它自己，不改留原名那条。
+func TestImportLegacyRetryOverwriteTargetProject(t *testing.T) {
+	// 准备本测上下文，没有它库和服务都开不了。
+	ctx := context.Background()
+	// 起云端库和服务，起不来整段验收作废。
+	h := New(t)
+	// 立云端超管失败就停，立不住后面没有人能登录。
+	if err := h.WAN.BootstrapAdmin(ctx, "w", "wan-secret"); err != nil {
+		// 不符即停：立云端超管失败。
+		t.Fatal(err)
+	}
+	// 登录拿会话，没有票后面接口都进不去。
+	tok, err := h.WAN.Login(ctx, "w", "wan-secret")
+	// 登录拿会话失败就停，没有票后面接口都进不去。
+	if err != nil {
+		// 不符即停：登录拿会话失败。
+		t.Fatal(err)
+	}
+	// 两份工程都引用的工艺。
+	procs := []service.LegacyFile{{Path: "1焊角.json", Content: []byte(`{"name":"角焊","current":170}`)}}
+	// 两份同名不同路径的工程，排序后前一份留原名，后一份用路径名。
+	a := service.LegacyFile{Path: "single_layer/a/平焊/project_data.json", Content: []byte(`[{"id":"w-first","processPath":"1焊角.json","points":[]}]`)}
+	// 后一份首导时的正文和前一份一样。
+	b := service.LegacyFile{Path: "single_layer/b/平焊/project_data.json", Content: a.Content}
+	// 首导两份都应新建。
+	first, err := h.WAN.ImportLegacy(ctx, tok, service.LegacyImport{Processes: procs, Projects: []service.LegacyFile{a, b}})
+	// 导入失败或条数不对就停，后面没有可比的身份。
+	if err != nil || len(first.Projects) != 2 || first.Projects[0].Name != "平焊" || first.Projects[1].Name != "single_layer/b/平焊" {
+		// 断言没通过就停，结果和这条用例的预期不一致。
+		t.Fatalf("first %+v %v", first, err)
+	}
+	// 留原名那条和占路径名那条的身份。
+	origID, pathID := first.Projects[0].ID, first.Projects[1].ID
+	// 改了占路径名那份的内容。
+	b.Content = []byte(`[{"id":"w-changed","processPath":"1焊角.json","points":[]}]`)
+	// 跳过同名再导，两份工程都按同名跳过。
+	again, err := h.WAN.ImportLegacy(ctx, tok, service.LegacyImport{Processes: procs, Projects: []service.LegacyFile{a, b}})
+	// 导入失败或新建了工程就停。
+	if err != nil || len(again.Projects) != 0 || len(again.Rejected) != 0 {
+		// 断言没通过就停，结果和这条用例的预期不一致。
+		t.Fatalf("again %+v %v", again, err)
+	}
+	// 留原名那份的跳过条目带回的应是原名那条。
+	if r := legacySkipRow(t, again.Skipped, a.Path); r.Reason != "name exists" || r.AssetID != origID.String() {
+		// 断言没通过就停，结果和这条用例的预期不一致。
+		t.Fatalf("skip a %+v", r)
+	}
+	// 改过的那份的跳过条目，带回的应是占路径名那条的身份。
+	row := legacySkipRow(t, again.Skipped, b.Path)
+	// 原因或身份不对说明跳过行没带回当时对到的那条。
+	if row.Reason != "name exists" || row.AssetID != pathID.String() {
+		// 断言没通过就停，结果和这条用例的预期不一致。
+		t.Fatalf("skip b %+v", row)
+	}
+	// 带一个工艺的身份当工程目标，种类不对应拒绝，不退回按名字找。
+	bad, err := h.WAN.ImportLegacy(ctx, tok, service.LegacyImport{Processes: procs, Projects: []service.LegacyFile{
+		{Path: b.Path, Content: b.Content, Overwrite: true, TargetID: first.Processes[0].ID.String()},
+	}})
+	// 没拒绝或原因不对就停，说明无效目标被当成按名字覆盖了。
+	if err != nil || len(bad.Projects) != 0 || len(bad.Rejected) != 1 || bad.Rejected[0].Reason != "invalid target" {
+		// 断言没通过就停，结果和这条用例的预期不一致。
+		t.Fatalf("bad target %+v %v", bad, err)
+	}
+	// 照前端的做法连同全部工艺只重发这一份工程，带回跳过行的身份并覆盖。
+	over, err := h.WAN.ImportLegacy(ctx, tok, service.LegacyImport{Processes: procs, Projects: []service.LegacyFile{
+		{Path: b.Path, Content: b.Content, Overwrite: true, TargetID: row.AssetID},
+	}})
+	// 覆盖失败或改到别的身份就停，说明又按原名找了。
+	if err != nil || len(over.Projects) != 1 || over.Projects[0].ID != pathID || over.Projects[0].Name != "single_layer/b/平焊" {
+		// 断言没通过就停，结果和这条用例的预期不一致。
+		t.Fatalf("over %+v %v", over, err)
+	}
+	// 读回占路径名那条，正文应是新内容。
+	pathBody, err := h.WAN.ReadPlatformAssetContent(ctx, tok, pathID)
+	// 读失败或正文没换就停。
+	if err != nil || !bytes.Contains(pathBody, []byte(`w-changed`)) {
+		// 断言没通过就停，结果和这条用例的预期不一致。
+		t.Fatalf("path body %s %v", pathBody, err)
+	}
+	// 读回留原名那条，正文不能被改。
+	origBody, err := h.WAN.ReadPlatformAssetContent(ctx, tok, origID)
+	// 读失败或正文被改就停，说明覆盖串到了原名那条。
+	if err != nil || !bytes.Contains(origBody, []byte(`w-first`)) || bytes.Contains(origBody, []byte(`w-changed`)) {
+		// 断言没通过就停，结果和这条用例的预期不一致。
+		t.Fatalf("orig body %s %v", origBody, err)
 	}
 }

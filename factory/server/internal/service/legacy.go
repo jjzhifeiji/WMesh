@@ -47,6 +47,9 @@ func rejectReason(err error) string {
 	return "internal error"
 }
 
+// reasonInvalidTarget 单条覆盖带回的目标身份不在、已被本批占用或种类对不上。
+const reasonInvalidTarget = "invalid target"
+
 // LegacyFile 是一次导入里的一份旧 JSON，路径相对工艺/工程根。
 type LegacyFile struct {
 	Path      string // 相对路径，如 Standard/1T1.2/1K.json 或 tbar/x/project_data.json
@@ -56,6 +59,7 @@ type LegacyFile struct {
 	Rename    bool   // 本份同名按路径另起；可盖过整批
 	WeldKind  string // 重试工艺时带回的作业类型，只处理这一份；空则按本批预扫
 	Suffix    string // 和作业类型一起带回的名字后缀，首种那份为空
+	TargetID  string // 单条覆盖时带回的资产身份，只写这一条；空则按名字找
 }
 
 // LegacyImport 厂端一次性导入：先工艺后工程。
@@ -73,6 +77,7 @@ type LegacyReject struct {
 	Reason   string `json:"reason"`             // 英文原因，无正文
 	WeldKind string `json:"weldKind,omitempty"` // 工艺按哪种作业类型那份；工程或不限类型时为空
 	Suffix   string `json:"suffix,omitempty"`   // 那份工艺名字后接的作业类型后缀，首种为空
+	AssetID  string `json:"assetId,omitempty"`  // 跳过时沿用的那条资产身份，单条覆盖时原样带回
 }
 
 // LegacyImportResult 是本批导入结果；部分工程拒绝时其它份仍可成功。
@@ -163,7 +168,7 @@ func (s *Assets) ImportLegacy(ctx context.Context, token string, in LegacyImport
 		// 单份的覆盖或另起名可以盖过整批开关。
 		overwrite, rename := importFileFlags(in, f)
 		// 先备好这份工艺的公共部分，各作业类型那份共用。
-		p := legacyProc{rel: rel, base: name, content: f.Content, sums: s.importDigests(ctx, f.Content), overwrite: overwrite, rename: rename}
+		p := legacyProc{rel: rel, base: name, content: f.Content, sums: s.importDigests(ctx, f.Content), overwrite: overwrite, rename: rename, target: f.TargetID}
 		// 重试带回了作业类型，只处理那一份，不看本批预扫。
 		if f.WeldKind != "" || f.Suffix != "" {
 			// 作业类型不合法或后缀对不上就拒绝这一份。
@@ -216,6 +221,21 @@ func (s *Assets) ImportLegacy(ctx context.Context, token string, in LegacyImport
 		}
 		// 单份的覆盖或另起名可以盖过整批开关。
 		overwrite, rename := importFileFlags(in, f)
+		// 单条覆盖带回了目标身份，只写那一条，不按名字重新找。
+		var target *Asset
+		// 带了目标又要覆盖才按身份找。
+		if f.TargetID != "" && overwrite {
+			// 目标须在对照范围内、是工程、本批没占用。
+			cur, ok := book.target(KindProject, f.TargetID)
+			// 目标找不到就拒绝这一份，不退回按名字找。
+			if !ok {
+				// 这一份没入库，记入未入清单并说明是目标不对。
+				out.Rejected = append(out.Rejected, LegacyReject{Path: rel, Reason: reasonInvalidTarget})
+				continue
+			}
+			// 记下要覆盖的这一条。
+			target = &cur
+		}
 		// 名字已被本批别的路径占用，按路径另起，不跳过也不覆盖。
 		if book.takenByBatch(KindProject, name) {
 			// 先改用路径名，路径名也被本批占用才加序号。
@@ -228,7 +248,7 @@ func (s *Assets) ImportLegacy(ctx context.Context, token string, in LegacyImport
 				// 沿用的身份算本批占用，后面同名另起。
 				book.claim(cur)
 				// 同名且不覆盖就跳过，沿用已有身份。
-				out.Skipped = append(out.Skipped, LegacyReject{Path: rel, Reason: "name exists"})
+				out.Skipped = append(out.Skipped, LegacyReject{Path: rel, Reason: "name exists", AssetID: cur.ID.String()})
 				continue
 			}
 			// 同名按路径另起，仍撞就加序号。
@@ -243,7 +263,14 @@ func (s *Assets) ImportLegacy(ctx context.Context, token string, in LegacyImport
 			continue
 		}
 		// 覆盖时改正文，工程身份保持不变。
-		if cur, ok := book.names[importNameKey(KindProject, name)]; ok {
+		cur, ok := book.names[importNameKey(KindProject, name)]
+		// 带回了目标身份就只认那一条，名字对到谁都不管。
+		if target != nil {
+			// 改用带回的那一条。
+			cur, ok = *target, true
+		}
+		// 有要覆盖的条目就改它的正文。
+		if ok {
 			// 同名且允许覆盖时改正文，身份保持不变。
 			row, err := s.overwriteImported(ctx, acc, token, cur, body)
 			// 这一份失败就记入未入清单，其它份继续。
@@ -298,12 +325,22 @@ type legacyProc struct {
 	sums      [][]byte // 原文和套模版后的两份摘要
 	overwrite bool     // 同名时改正文，身份不变
 	rename    bool     // 同名时按路径另起名新建
+	target    string   // 单条覆盖带回的资产身份；空则按名字找
 }
 
 // reject 这一份工艺的未入或跳过条目，带上作业类型和后缀，重试时原样带回。
 func (p legacyProc) reject(reason string) LegacyReject {
 	// 同一路径拆成几份时靠类型和后缀分开。
 	return LegacyReject{Path: p.rel, Reason: reason, WeldKind: p.kind, Suffix: p.suffix}
+}
+
+// skip 沿用已有条目的跳过条目，带上那条的身份，单条覆盖时原样带回。
+func (p legacyProc) skip(reason string, cur Asset) LegacyReject {
+	// 先按未入条目的写法带上路径、类型和后缀。
+	r := p.reject(reason)
+	// 记下当时对到的那一条，重试不用再按名字找。
+	r.AssetID = cur.ID.String()
+	return r
 }
 
 // legacyRetryKind 收下重试带回的作业类型；类型须合法，后缀只能为空或该类型的后缀。
@@ -346,6 +383,20 @@ func (s *Assets) importLegacyProcess(ctx context.Context, acc Account, token str
 		// 旧工艺不带作业类型，没人引用就当单层。
 		create = store.WeldKindSingle
 	}
+	// 单条覆盖带回了目标身份，只写那一条，不按名字重新找。
+	if p.target != "" && p.overwrite {
+		// 目标须在对照范围内、是工艺、本批没占用。
+		cur, ok := book.target(KindProcess, p.target)
+		// 目标找不到，或工艺种类、作业类型对不上，拒绝这一份，不退回按名字找。
+		if !ok || (cur.TemplateID != "" && contenttpl.ProcessTemplateOf(p.content) != cur.TemplateID) || (p.kind != "" && !sameWeldKind(cur.WeldKind, p.kind)) {
+			// 这一份没入库，记入未入清单并说明是目标不对。
+			out.Rejected = append(out.Rejected, p.reject(reasonInvalidTarget))
+			return
+		}
+		// 改这一条的正文并记进路径对照和结果。
+		s.overwriteLegacyProcess(ctx, acc, token, book, idx, out, p, cur)
+		return
+	}
 	// 候选名里有摘要相同的工艺就沿用，重导不出副本。
 	if hit, ok := book.sameContent(p.base, p.rel, p.kind, p.sums); ok {
 		// 沿用的身份算本批占用，别的路径不再认它。
@@ -353,7 +404,7 @@ func (s *Assets) importLegacyProcess(ctx context.Context, acc Account, token str
 		// 按路径和作业类型记下，后面工程才能对上。
 		idx.add(p.rel, p.indexKind(hit), hit.ID)
 		// 内容相同就跳过，沿用已有身份。
-		out.Skipped = append(out.Skipped, p.reject("same content"))
+		out.Skipped = append(out.Skipped, p.skip("same content", hit))
 		return
 	}
 	// 名字已被本批别的路径占用，按路径另起，不跳过也不覆盖。
@@ -375,20 +426,8 @@ func (s *Assets) importLegacyProcess(ctx context.Context, acc Account, token str
 			name = uniqueImportName(book.names, KindProcess, name, p.rel, p.suffix)
 		// 允许覆盖时改正文，身份保持不变。
 		case p.overwrite:
-			// 同名且允许覆盖时改正文，身份保持不变。
-			row, err := s.overwriteImported(ctx, acc, token, cur, p.content)
-			// 这一份失败就记入未入清单，其它份继续。
-			if err != nil {
-				// 这一份没入库，记入未入清单，其它份继续。
-				out.Rejected = append(out.Rejected, p.reject(rejectReason(err)))
-				return
-			}
-			// 覆盖过的身份算本批占用，后面同名另起。
-			book.claim(row)
-			// 按路径和作业类型记下，后面工程才能对上。
-			idx.add(p.rel, p.indexKind(cur), row.ID)
-			// 这份工艺已经入库，放进本批成功结果。
-			out.Processes = append(out.Processes, row)
+			// 改这一条的正文并记进路径对照和结果。
+			s.overwriteLegacyProcess(ctx, acc, token, book, idx, out, p, cur)
 			return
 		// 允许另起名时按路径另起新名新建。
 		case p.rename:
@@ -401,7 +440,7 @@ func (s *Assets) importLegacyProcess(ctx context.Context, acc Account, token str
 			// 按路径和作业类型记下，后面工程才能对上。
 			idx.add(p.rel, p.indexKind(cur), cur.ID)
 			// 同名且内容不同，按选择跳过并沿用已有身份。
-			out.Skipped = append(out.Skipped, p.reject("name exists, content differs"))
+			out.Skipped = append(out.Skipped, p.skip("name exists, content differs", cur))
 			return
 		}
 	}
@@ -425,6 +464,24 @@ func (s *Assets) importLegacyProcess(ctx context.Context, acc Account, token str
 	book.claim(row)
 	// 按路径和作业类型记下，后面工程才能对上。
 	idx.add(p.rel, create, row.ID)
+	// 这份工艺已经入库，放进本批成功结果。
+	out.Processes = append(out.Processes, row)
+}
+
+// overwriteLegacyProcess 把这份旧工艺盖到指定条目上，身份不变，结果记进路径对照和本批结果。
+func (s *Assets) overwriteLegacyProcess(ctx context.Context, acc Account, token string, book *importBook, idx *pathIndex, out *LegacyImportResult, p legacyProc, cur Asset) {
+	// 改正文，身份保持不变，草稿顺带发布。
+	row, err := s.overwriteImported(ctx, acc, token, cur, p.content)
+	// 这一份失败就记入未入清单，其它份继续。
+	if err != nil {
+		// 这一份没入库，记入未入清单，其它份继续。
+		out.Rejected = append(out.Rejected, p.reject(rejectReason(err)))
+		return
+	}
+	// 覆盖过的身份算本批占用，后面同名另起。
+	book.claim(row)
+	// 按路径和作业类型记下，后面工程才能对上。
+	idx.add(p.rel, p.indexKind(cur), row.ID)
 	// 这份工艺已经入库，放进本批成功结果。
 	out.Processes = append(out.Processes, row)
 }
@@ -575,6 +632,8 @@ func (s *Assets) importBook(ctx context.Context, acc Account, level string) (*im
 		if level == AssetLevelPersonal && a.CreatorID != acc.ID {
 			continue
 		}
+		// 按身份留一份，单条覆盖带回身份时靠它找。
+		book.byID[a.ID] = a
 		// 工艺全留下，同名多条时按摘要挑能沿用的。
 		if a.Kind == KindProcess {
 			// 记进工艺清单，按摘要沿用时要逐条比。
@@ -622,11 +681,12 @@ type importBook struct {
 	names   map[string]Asset       // 种类+显示名对到最新一条未停用条目
 	procs   []Asset                // 库里未停用工艺，按摘要找能沿用的
 	claimed map[uuid.UUID]struct{} // 本批新建、覆盖或沿用过的身份
+	byID    map[uuid.UUID]Asset    // 对照范围内的全部条目，单条覆盖按身份找
 }
 
 // newImportBook 空对照表。
 func newImportBook() *importBook {
-	return &importBook{names: map[string]Asset{}, claimed: map[uuid.UUID]struct{}{}}
+	return &importBook{names: map[string]Asset{}, claimed: map[uuid.UUID]struct{}{}, byID: map[uuid.UUID]Asset{}}
 }
 
 // claim 记下本批占用的身份，名字立刻参与后面的同名判断。
@@ -635,6 +695,27 @@ func (b *importBook) claim(row Asset) {
 	rememberImportName(b.names, row)
 	// 身份记成本批占用，别的路径不再沿用或覆盖。
 	b.claimed[row.ID] = struct{}{}
+}
+
+// target 按带回的身份找要覆盖的那一条：须在对照范围内、种类一致、本批还没占用。
+func (b *importBook) target(kind, id string) (Asset, bool) {
+	// 身份写法不对就当没有这一条。
+	uid, err := uuid.Parse(id)
+	// 解不出身份，不退回按名字找。
+	if err != nil {
+		return Asset{}, false
+	}
+	// 只认对照范围内的条目，停用、别的级别和别人的个人件都不在里面。
+	cur, ok := b.byID[uid]
+	// 不在范围内或种类不同就不认。
+	if !ok || cur.Kind != kind {
+		return Asset{}, false
+	}
+	// 本批已经占用的身份不再让别的份覆盖。
+	if _, taken := b.claimed[uid]; taken {
+		return Asset{}, false
+	}
+	return cur, true
 }
 
 // takenByBatch 这个名字对到的身份已被本批别的路径占用。

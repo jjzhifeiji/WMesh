@@ -929,7 +929,14 @@ function PointSlots({
                   addonBefore={f.label}
                   disabled={frozen}
                   value={filled ? num(pose[f.key]) : null}
-                  onChange={(v) => patchPt({ ...current, pose: { ...emptyPose(), ...pose, [f.key]: v ?? 0 } })}
+                  // 手填的点没有关节，写空数组不留 null：示教器按圆弧终点关节是否为 null 决定能不能走圆弧。
+                  onChange={(v) =>
+                    patchPt({
+                      ...current,
+                      pose: { ...emptyPose(), ...pose, [f.key]: v ?? 0 },
+                      jointAngles: Array.isArray(current.jointAngles) ? current.jointAngles : [],
+                    })
+                  }
                 />
               ))}
               {frozen ? null : (

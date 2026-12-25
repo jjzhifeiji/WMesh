@@ -46,6 +46,20 @@ func TestLegacyImportHTTP(t *testing.T) {
 		// 空导入结果不对，带上现场停测。
 		t.Fatalf("empty %d %s", code, body)
 	}
+	// 单份带目标身份的请求应收得下并传到业务，无效目标按这一份拒绝。
+	code, body = do(t, srv, "POST", "/v1/legacy-import", tok, `{"processes":[{"path":"a.json","content":"{}","overwrite":true,"targetId":"not-a-uuid"}],"projects":[]}`)
+	// 不是 200 或没给出目标无效的原因就停测。
+	if code != http.StatusOK || !strings.Contains(body, `"reason":"invalid target"`) {
+		// 目标身份没传到业务，带上现场停测。
+		t.Fatalf("target %d %s", code, body)
+	}
+	// 工程走另一处传参，同样要拒绝。
+	code, body = do(t, srv, "POST", "/v1/legacy-import", tok, `{"processes":[],"projects":[{"path":"p.json","content":"{}","overwrite":true,"targetId":"not-a-uuid"}]}`)
+	// 不是 200 或没给出目标无效的原因就停测。
+	if code != http.StatusOK || !strings.Contains(body, `"reason":"invalid target"`) {
+		// 工程的目标身份没传到业务，带上现场停测。
+		t.Fatalf("project target %d %s", code, body)
+	}
 	// 发出请求并记下状态，对不上就停测。
 	code, _ = do(t, srv, "POST", "/v1/legacy-import", "", `{"processes":[],"projects":[]}`)
 	// 该拒绝的匿名或错凭证却通过了，就停测。

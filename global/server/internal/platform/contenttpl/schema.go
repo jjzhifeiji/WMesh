@@ -815,20 +815,25 @@ func pathFields() []Field {
 	}
 }
 
-// defaultProcess 设备侧已有的工艺字段表。
+// defaultProcess 焊接参数字段表；选项和默认值跟示教器 WeldProcess / Oscillation 一致，不一致套模版会改掉示教器读到的值。
 func defaultProcess() Schema {
-	// 摆动参数收成一个对象字段。
+	// 摆动一组：类型顺序照示教器下拉，缺省无摆动。
 	osc := Field{Key: "oscillation", Label: "摆动", Type: TypeObject, Fields: []Field{
-		{Key: "type", Label: "摆动类型", Type: TypeString, Options: []string{"正弦波摆动"}, Default: "正弦波摆动"},
-		{Key: "positionWait", Label: "等待", Type: TypeString, Options: []string{"等待时间内位置静止"}, Default: "等待时间内位置静止"},
-		num("frequency", "频率", "Hz", 2),
-		num("amplitude", "振幅", "mm", 4),
-		num("leftStopTime", "左停", "ms", 300),
-		num("rightStopTime", "右停", "ms", 300),
-		num("leftSideLength", "左侧长", "mm", 2),
-		num("rightSideLength", "右侧长", "mm", 2),
-		num("zeroTime", "过零时间", "ms", 10),
-		num("callbackRatio", "回摆比", "%", 5),
+		{Key: "type", Label: "摆动类型", Type: TypeString, Options: []string{
+			"无摆动", "三角波摆动", "直角L型三角波摆动",
+			"圆形摆动-顺时针", "圆形摆动-逆时针",
+			"正弦波摆动", "垂直L型正弦波摆动", "立焊三角摆动",
+		}, Default: "无摆动"},
+		{Key: "waitTime", Label: "等待时间", Type: TypeString, Options: []string{"不包括", "包括"}, Default: "不包括"},
+		{Key: "positionWait", Label: "等待", Type: TypeString, Options: []string{"等待时间内位置继续移动", "等待时间内位置静止"}, Default: "等待时间内位置继续移动"},
+		num("frequency", "频率", "Hz", 5),
+		num("amplitude", "振幅", "mm", 1),
+		num("leftStopTime", "左停", "ms", 100),
+		num("rightStopTime", "右停", "ms", 100),
+		num("leftSideLength", "左侧长", "mm", 1),
+		num("rightSideLength", "右侧长", "mm", 1),
+		num("zeroTime", "过零时间", "ms", 20),
+		num("callbackRatio", "回摆比", "%", 10),
 		num("azimuth", "方位角", "°", 0),
 		num("inclination", "倾角", "°", 0),
 	}}
@@ -837,15 +842,18 @@ func defaultProcess() Schema {
 		num("offsetX", "焊枪偏移 X", "mm", 0),
 		num("offsetY", "焊枪偏移 Y", "mm", 0),
 		num("offsetZ", "焊枪偏移 Z", "mm", 0),
-		num("current", "电流", "A", 200),
-		num("voltage", "电压", "V", 24),
-		num("speed", "速度", "mm/s", 6),
-		num("startArcTime", "起弧时间", "ms", 200),
-		num("startArcCurrent", "起弧电流", "A", 175),
-		num("startArcVoltage", "起弧电压", "V", 20.5),
-		num("endArcTime", "收弧时间", "ms", 800),
-		num("endArcCurrent", "收弧电流", "A", 200),
-		num("endArcVoltage", "收弧电压", "V", 22),
+		num("current", "电流", "A", 170),
+		num("voltage", "电压", "V", 20),
+		num("speed", "速度", "mm/s", 10),
+		num("startArcTime", "起弧时间", "ms", 400),
+		num("startArcCurrent", "起弧电流", "A", 180),
+		num("startArcVoltage", "起弧电压", "V", 20),
+		num("endArcTime", "收弧时间", "ms", 400),
+		num("endArcCurrent", "收弧电流", "A", 160),
+		num("endArcVoltage", "收弧电压", "V", 20),
 		osc,
+		num("leadAngle", "行进倾角", "°", 0),
+		num("startLeadAngle", "起点倾角", "°", 0),
+		num("endLeadAngle", "终点倾角", "°", 0),
 	}}
 }

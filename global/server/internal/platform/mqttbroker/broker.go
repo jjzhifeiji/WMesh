@@ -7,10 +7,12 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net"
 	"sync"
+	"time"
 
 	"github.com/google/uuid"
 	mqtt "github.com/mochi-mqtt/server/v2"
@@ -19,6 +21,22 @@ import (
 
 	"wmesh/global/internal/platform/applog"
 	"wmesh/global/internal/platform/nodekey"
+)
+
+// 未鉴权连接能占用的资源上限：包长、连接数、发完 CONNECT 的时限。
+const (
+	// 单包上限，只管厂端发上来的包（引擎读包头时判，超了直接断开）；本进程内嵌下发不经读包，不受此限。
+	// 依据：通道只走小指令，最大的合法上行是升档快照回执，正文是单份资产原样嵌进 JSON（普通接口上限 1MiB，
+	// 实际最大约 67KB）；清单和目录回执按每行几百字节算，8MiB 能装两万行以上。引擎默认不限，可到 256MiB。
+	// 厂端发布前不查长度，超过这里的回执会被断连，所以这是按现有数据量留的余量，不是协议保证。
+	maxPacketSize = 8 << 20
+	// 头一个包（CONNECT）的上限：鉴权前引擎按包头声明的长度先备内存，不能给到上面那么大。
+	// 厂端的 CONNECT 只有两份厂身份加时间窗和签名，不带遗嘱，三百字节以内。
+	maxConnectSize = 4 << 10
+	// 已鉴权会话上限：一厂只占一条连接（会话号就是厂身份，重连是接管），厂数在百以内，留十倍以上余量。
+	maxClients = 1024
+	// 连上后发完 CONNECT 的时限：含 TLS 握手，和厂端拨号超时（十秒）一致。
+	connectTimeout = 10 * time.Second
 )
 
 // Hooks 把鉴权和在线交给应用服务；Broker 自己不查库。
@@ -59,6 +77,87 @@ type Config struct {
 	Addr    string      // 明文监听地址，空则 :1883
 	TLSAddr string      // TLS 监听地址，空则 :8883；TLS 为空时不开
 	TLS     *tls.Config // 服务端证书配置；nil 表示不开 TLS 监听
+
+	ConnectTimeout time.Duration // 连上后发完 CONNECT 的时限，零则十秒；测试注入小值
+}
+
+// 给刚接进来的连接先上时限，限时内没发完 CONNECT 就被读超时断开。
+type deadlineListener struct {
+	net.Listener               // 真正占着端口的监听
+	wait         time.Duration // 从接入到发完 CONNECT 最多等这么久
+}
+
+// Accept 接入后先设读写时限；引擎读完 CONNECT 会按保活间隔盖掉它。
+func (l deadlineListener) Accept() (net.Conn, error) {
+	// 先照常接入一条连接。
+	conn, err := l.Listener.Accept()
+	// 接不进来就原样交回，由引擎决定停不停。
+	if err != nil {
+		return nil, err
+	}
+	// 引擎读 CONNECT 前不设时限，这里补上，只连不发的连接不能一直占着。
+	_ = conn.SetDeadline(time.Now().Add(l.wait))
+	return conn, nil
+}
+
+// 头一个包声明的长度超过 CONNECT 上限时的读错误，引擎拿到就断开连接。
+var errConnectTooLarge = errors.New("mqtt connect packet too large")
+
+// 给接进来的连接套一层头包检查；TLS 口套在解密之后。
+type connectCapListener struct {
+	net.Listener // 下面一层监听，明文口是带时限的那层，TLS 口是 TLS 监听
+}
+
+// Accept 接入后包上头包检查再交给引擎。
+func (l connectCapListener) Accept() (net.Conn, error) {
+	// 先照常接入一条连接。
+	conn, err := l.Listener.Accept()
+	// 接不进来就原样交回，由引擎决定停不停。
+	if err != nil {
+		return nil, err
+	}
+	return &connectCapConn{Conn: conn}, nil
+}
+
+// 只看头一个包的包头：声明长度超过 CONNECT 上限就让读失败，引擎来不及按它备内存。
+// 读只在引擎的一条读循环里发生，不用加锁。
+type connectCapConn struct {
+	net.Conn      // 真正收发的连接
+	seen     int  // 已经过手的包头字节数
+	remain   int  // 按已见的长度字节累出来的声明长度
+	done     bool // 头一个包的包头已看完，此后原样透传
+}
+
+// Read 透传数据，顺带核对头一个包声明的长度。
+func (c *connectCapConn) Read(p []byte) (int, error) {
+	// 先照常读。
+	n, err := c.Conn.Read(p)
+	// 头一个包的包头看完后不再管。
+	if c.done {
+		return n, err
+	}
+	// 逐字节过包头：第一字节是类型，后面最多四字节是变长的声明长度。
+	for _, x := range p[:n] {
+		// 记下这是包头第几字节。
+		c.seen++
+		// 类型字节不参与长度。
+		if c.seen == 1 {
+			continue
+		}
+		// 每字节低七位，低位在前。
+		c.remain |= int(x&0x7f) << (7 * (c.seen - 2))
+		// 超了就不把这批数据交上去，引擎收到错误会断开。
+		if c.remain > maxConnectSize {
+			return 0, errConnectTooLarge
+		}
+		// 没有续位或已到四字节，包头结束；格式不对的交给引擎自己拒。
+		if x&0x80 == 0 || c.seen >= 5 {
+			// 此后的包走引擎自己的包长上限。
+			c.done = true
+			break
+		}
+	}
+	return n, err
 }
 
 // Listen 在 addr 起 Broker；空则 :1883。
@@ -74,6 +173,11 @@ func ListenWith(cfg Config, hooks Hooks) (*Broker, error) {
 		// 默认给厂端连接用。
 		cfg.Addr = ":1883"
 	}
+	// 没给时限就用默认值。
+	if cfg.ConnectTimeout <= 0 {
+		// 生产走这个默认时限。
+		cfg.ConnectTimeout = connectTimeout
+	}
 	// 先占住端口，拿到实际地址。
 	ln, err := net.Listen("tcp", cfg.Addr)
 	// 端口占不到就起不来。
@@ -88,9 +192,16 @@ func ListenWith(cfg Config, hooks Hooks) (*Broker, error) {
 		locks: map[uuid.UUID]*sync.Mutex{},
 		conns: map[uuid.UUID]*mqtt.Client{},
 	}
+	// 取引擎默认能力，只在上面收紧包长和连接数。
+	caps := mqtt.NewDefaultServerCapabilities()
+	// 鉴权后的超长包在读包头时就断开；鉴权前的头包另有更小的上限。
+	caps.MaximumPacketSize = maxPacketSize
+	// 已鉴权会话到上限后新连接回服务不可用。
+	caps.MaximumClients = maxClients
 	// 内嵌客户端用于本进程下发，日志丢掉。
 	server := mqtt.New(&mqtt.Options{
 		InlineClient: true,
+		Capabilities: caps,
 		Logger:       slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
 	// 鉴权钩子指回这份服务。
@@ -102,7 +213,7 @@ func ListenWith(cfg Config, hooks Hooks) (*Broker, error) {
 		return nil, err
 	}
 	// 用已经打开的连接来听。
-	if err := server.AddListener(listeners.NewNet("tcp", ln)); err != nil {
+	if err := server.AddListener(listeners.NewNet("tcp", connectCapListener{deadlineListener{Listener: ln, wait: cfg.ConnectTimeout}})); err != nil {
 		// 听不上同样放开端口。
 		_ = ln.Close()
 		return nil, err
@@ -138,10 +249,10 @@ func (b *Broker) listenTLS(server *mqtt.Server, cfg Config) error {
 	}
 	// 记下实际地址，测试和日志要用。
 	b.tlsAddr = raw.Addr().String()
-	// 握手在首次读时完成，证书由配置给出。
-	ln := tls.NewListener(raw, cfg.TLS)
+	// 握手在首次读时完成，证书由配置给出；时限设在底层连接上，握手也算在时限里。
+	ln := tls.NewListener(deadlineListener{Listener: raw, wait: cfg.ConnectTimeout}, cfg.TLS)
 	// 和明文共用一个服务，鉴权与 ACL 不分叉。
-	if err := server.AddListener(listeners.NewNet("tls", ln)); err != nil {
+	if err := server.AddListener(listeners.NewNet("tls", connectCapListener{ln})); err != nil {
 		// 挂不上就放开 TLS 端口。
 		_ = raw.Close()
 		return err

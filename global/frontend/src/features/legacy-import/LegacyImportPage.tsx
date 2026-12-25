@@ -177,6 +177,7 @@ const reasonZh: Record<string, string> = {
   "same content": "内容相同，沿用已有",
   "name exists": "已有同名",
   "invalid path": "路径不对",
+  "invalid target": "要覆盖的那条已不在或对不上，请重新导入",
   "invalid process json": "工艺文件读不出来（不是有效 JSON）",
   "tbar gap bands missing: import gap folder processes together with the project": "T排缺间隙带：请把缝隙目录的工艺和工程一起导入",
 };
@@ -312,12 +313,14 @@ function stripRootPrefix(rel: string) {
 }
 
 // retryPayload 工艺只重发这一份并带回作业类型和后缀，拆出的那份才盖得到；工程连同全部工艺重发。
+// 覆盖时把跳过行对到的资产身份原样带回，服务端只写那一条，不按名字重新找。
 function retryPayload(picked: Picked, row: LegacyReject, mode: "overwrite" | "rename") {
   const path = row.path;
+  const targetId = mode === "overwrite" ? row.assetId : undefined;
   const proc = picked.processes.find((f) => f.path === path);
   if (proc) {
     return {
-      processes: [{ ...proc, overwrite: mode === "overwrite", rename: mode === "rename", weldKind: row.weldKind, suffix: row.suffix }],
+      processes: [{ ...proc, overwrite: mode === "overwrite", rename: mode === "rename", weldKind: row.weldKind, suffix: row.suffix, targetId }],
       projects: [] as LegacyFile[],
       overwrite: false,
       rename: false,
@@ -327,7 +330,7 @@ function retryPayload(picked: Picked, row: LegacyReject, mode: "overwrite" | "re
   if (!proj) return null;
   return {
     processes: picked.processes,
-    projects: [{ ...proj, overwrite: mode === "overwrite", rename: mode === "rename" }],
+    projects: [{ ...proj, overwrite: mode === "overwrite", rename: mode === "rename", targetId }],
     overwrite: false,
     rename: false,
   };

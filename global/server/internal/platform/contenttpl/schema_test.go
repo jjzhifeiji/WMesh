@@ -51,14 +51,14 @@ func TestApplyFillsAndStrips(t *testing.T) {
 		t.Fatalf("offsetX %v", m["offsetX"])
 	}
 	// 结果和预期不一致就中止。
-	if m["voltage"] != 24.0 {
+	if m["voltage"] != 20.0 {
 		// 对不上就中止并带上原值。
 		t.Fatalf("voltage default %v", m["voltage"])
 	}
 	// 钻进这一层再核对。
 	osc, _ := m["oscillation"].(map[string]any)
 	// 结果和预期不一致就中止。
-	if osc["frequency"] != 2.0 {
+	if osc["frequency"] != 5.0 {
 		// 对不上就中止并带上原值。
 		t.Fatalf("osc %v", osc)
 	}
@@ -88,7 +88,7 @@ func TestApplyInvalidJSONUsesDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	// 结果和预期不一致就中止。
-	if m["current"] != 200.0 {
+	if m["current"] != 170.0 {
 		// 对不上就中止并带上原值。
 		t.Fatalf("%v", m["current"])
 	}
