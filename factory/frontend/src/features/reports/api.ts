@@ -60,6 +60,7 @@ export type WeldRunPage = {
 export type WeldRunFilter = {
   personId?: string; // 当时登录人
   projectId?: string; // 工程身份或 none
+  projectName?: string; // 当时工程名；同一工程改过名会分成几行，下钻靠它分开
   orgUnitId?: string; // 发生节点或 direct
 };
 
@@ -75,7 +76,7 @@ export const weldReportKeys = {
   group: (group: WeldGroup, from: string, to: string, tz: string, f: WeldReportFilter) =>
     ["weld-reports", group, from, to, tz, f.personId ?? "", f.projectId ?? ""] as const,
   runs: (from: string, to: string, f: WeldRunFilter, limit: number, offset: number) =>
-    ["weld-runs", from, to, f.personId ?? "", f.projectId ?? "", f.orgUnitId ?? "", limit, offset] as const,
+    ["weld-runs", from, to, f.personId ?? "", f.projectId ?? "", f.projectName ?? "", f.orgUnitId ?? "", limit, offset] as const,
 };
 
 // 浏览器时区的 IANA 名，后端按它切日；取不到就不带，后端按 UTC。
@@ -111,6 +112,7 @@ export function useWeldRuns(from: string, to: string, filter: WeldRunFilter, lim
       const qs = new URLSearchParams({ from, to, limit: String(limit), offset: String(offset) });
       if (filter.personId) qs.set("personId", filter.personId);
       if (filter.projectId) qs.set("projectId", filter.projectId);
+      if (filter.projectName) qs.set("projectName", filter.projectName);
       if (filter.orgUnitId) qs.set("orgUnitId", filter.orgUnitId);
       return http.get<WeldRunPage>(fpath(`/weld-runs?${qs.toString()}`), signal);
     },

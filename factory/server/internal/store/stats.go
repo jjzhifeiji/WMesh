@@ -115,17 +115,18 @@ type WeldScope struct {
 
 // WeldFactFilter 是焊事实查询窗；空字段表示不裁。
 type WeldFactFilter struct {
-	From       *time.Time // 发生时间起，含
-	To         *time.Time // 发生时间止，不含
-	CreatorID  *uuid.UUID // 当时登录人
-	ProjectID  *uuid.UUID // 工程身份
-	NoProject  bool       // 只取没带工程身份的，有名字没身份的也算
-	OrgUnitID  *uuid.UUID // 人现在的所属组织
-	DirectOnly bool       // 只取厂直属的人，即所属组织为空
-	Day        *time.Time // 本厂时区日历日，只取年月日
-	Scope      *WeldScope // 可见范围；空表示全厂都能看
-	Limit      int        // 条数上限；0 不裁
-	Offset     int        // 跳过前几条，分页用
+	From        *time.Time // 发生时间起，含
+	To          *time.Time // 发生时间止，不含
+	CreatorID   *uuid.UUID // 当时登录人
+	ProjectID   *uuid.UUID // 工程身份
+	NoProject   bool       // 只取没带工程身份的，有名字没身份的也算
+	ProjectName string     // 当时工程名，未关联的传汇总里显示的名字；空表示不裁
+	OrgUnitID   *uuid.UUID // 人现在的所属组织
+	DirectOnly  bool       // 只取厂直属的人，即所属组织为空
+	Day         *time.Time // 本厂时区日历日，只取年月日
+	Scope       *WeldScope // 可见范围；空表示全厂都能看
+	Limit       int        // 条数上限；0 不裁
+	Offset      int        // 跳过前几条，分页用
 }
 
 // 一次起停焊的落库行。
@@ -400,6 +401,9 @@ func (s *Store) ListWeldProjectsByCreator(ctx context.Context, creatorID uuid.UU
 // weldFactsWithOrg 是焊事实连上人现在所属组织的底表，别名固定为 f。
 const weldFactsWithOrg = "(SELECT wf.*, wp.org_unit_id FROM weld_facts wf JOIN people wp ON wp.id = wf.creator_id) AS f"
 
+// weldProjectName 是汇总里显示的工程名，空名换成未关联；下钻按名字裁也用它，两边才对得上。
+const weldProjectName = "CASE WHEN f.project_name = '' THEN '" + WeldUnsetProject + "' ELSE f.project_name END"
+
 // weldFactWhere 把查询窗和可见范围拼进条件；表别名固定为 f，明细、合计和报表共用。
 func weldFactWhere(q *gorm.DB, f WeldFactFilter) *gorm.DB {
 	// 给了起始时间才按发生时间裁。
@@ -425,6 +429,11 @@ func weldFactWhere(q *gorm.DB, f WeldFactFilter) *gorm.DB {
 	} else if f.ProjectID != nil {
 		// 补上筛选或限定列，避免动到不该动的字段。
 		q = q.Where("f.project_id = ?", *f.ProjectID)
+	}
+	// 给了工程名就只取当时叫这个名字的，工程改名前后的焊才分得开。
+	if f.ProjectName != "" {
+		// 和汇总同一个换名表达式，未关联的那行也能按名字取。
+		q = q.Where(weldProjectName+" = ?", f.ProjectName)
 	}
 	// 只要厂直属就取所属组织为空的人，指定节点不再看。
 	if f.DirectOnly {
@@ -531,7 +540,7 @@ func (s *Store) ListWeldReport(ctx context.Context, f WeldFactFilter, group stri
 	// 子查询先裁窗、换未关联名、算当地日期，外层只管分组。
 	inner := weldFactWhere(s.db.Table(weldFactsWithOrg).
 		Select(`f.id, f.creator_id, f.org_unit_id, f.project_id,
-			CASE WHEN f.project_name = '' THEN '未关联工程' ELSE f.project_name END AS project_name,
+			`+weldProjectName+` AS project_name,
 			f.length_mm, f.duration_sec, f.occurred_at,
 			to_char((f.occurred_at AT TIME ZONE ?), 'YYYY-MM-DD') AS local_day`, loc.String()), f)
 	// 按维度取出分组列和要带出的列。

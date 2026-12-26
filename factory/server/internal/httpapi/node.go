@@ -54,10 +54,8 @@ type padLoginLogReq struct {
 	OccurredAt         string `json:"occurredAt"`         // 臂网上连臂后回厂网补报的原时刻（RFC3339）；空表示现在
 }
 
-// 补报原时刻最多往前认这么久，再早的按现在记。
-const loginBackfillWindow = 7 * 24 * time.Hour
-
-// backfillAt 解析补报原时刻；空、非法、超前现在一分钟以上或早于补报窗口都当没传。
+// backfillAt 解析补报原时刻；空、非法或超前现在一分钟以上都当没传。
+// 再早也照原时刻交回：当成现在会把更早那次登录的机械臂钉到本次会话上。
 func backfillAt(raw string, now time.Time) *time.Time {
 	// 去掉空白，空串表示不是补报。
 	raw = strings.TrimSpace(raw)
@@ -71,8 +69,8 @@ func backfillAt(raw string, now time.Time) *time.Time {
 	if err != nil {
 		return nil
 	}
-	// 超前现在或早于补报窗口都不认，防止时钟乱跳污染记录。
-	if at.After(now.Add(time.Minute)) || at.Before(now.Add(-loginBackfillWindow)) {
+	// 超前现在的不认，防止时钟乱跳污染记录。
+	if at.After(now.Add(time.Minute)) {
 		return nil
 	}
 	return &at

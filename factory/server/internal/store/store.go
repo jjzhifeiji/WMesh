@@ -109,10 +109,16 @@ func (s *Store) setStatus(ctx context.Context, model any, id uuid.UUID, status s
 
 // getUnit 按身份取组织节点；没有则当不存在。
 func (s *Store) getUnit(ctx context.Context, unitID uuid.UUID) (OrgUnit, error) {
+	// 不在事务里就用库连接直接读。
+	return unitTx(s.db.WithContext(ctx), unitID)
+}
+
+// unitTx 用给定连接取组织节点，事务里外共用；没有则当不存在。
+func unitTx(tx *gorm.DB, unitID uuid.UUID) (OrgUnit, error) {
 	// 准备承接查到的组织节点。
 	var u OrgUnit
 	// 按条件取一行失败就停，避免带着错误继续。
-	if err := s.db.WithContext(ctx).First(&u, "id = ?", unitID).Error; err != nil {
+	if err := tx.First(&u, "id = ?", unitID).Error; err != nil {
 		// 没有这一行就当成不存在。
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return OrgUnit{}, domain.ErrNotFound
@@ -124,8 +130,14 @@ func (s *Store) getUnit(ctx context.Context, unitID uuid.UUID) (OrgUnit, error) 
 
 // assertUnitActive 停用节点不能再当父节点或工作上下文。
 func (s *Store) assertUnitActive(ctx context.Context, unitID uuid.UUID) error {
+	// 不在事务里就用库连接直接查。
+	return assertUnitActiveTx(s.db.WithContext(ctx), unitID)
+}
+
+// assertUnitActiveTx 用给定连接确认节点有效，事务里外共用。
+func assertUnitActiveTx(tx *gorm.DB, unitID uuid.UUID) error {
 	// 先拿到这一步的结果，后面断言还要用。
-	u, err := s.getUnit(ctx, unitID)
+	u, err := unitTx(tx, unitID)
 	// 读取组织节点失败就停，避免带着错误继续。
 	if err != nil {
 		return err

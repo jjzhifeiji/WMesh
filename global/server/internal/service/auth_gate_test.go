@@ -196,3 +196,60 @@ func TestChangePasswordFailGate(t *testing.T) {
 		t.Fatalf("change_password deny rows %d want 21", denies)
 	}
 }
+
+// 库读失败不当未登录、不当密码错，也不扣总闸；真没有的会话仍回未登录。
+func TestAuthDBErrorIsNotUnauthorized(t *testing.T) {
+	// 准备本测上下文，没有它库和服务都开不了。
+	ctx := context.Background()
+	// 起云端库和服务，每例新建，总闸互不影响。
+	h := New(t)
+	// 立唯一管理员，后面才有会话可查。
+	if err := h.WAN.BootstrapAdmin(ctx, "w", "wan-secret"); err != nil {
+		// 立管理员失败就停，后面没有账号可登。
+		t.Fatalf("bootstrap: %v", err)
+	}
+	// 登录拿一条有效会话。
+	tok, err := h.WAN.Login(ctx, "w", "wan-secret")
+	// 登不上就停，后面没有会话可查。
+	if err != nil {
+		// 不符即停：正常登录失败。
+		t.Fatalf("login: %v", err)
+	}
+	// 用已取消的上下文让查库必然失败，当作库短暂不可用。
+	down, cancel := context.WithCancel(ctx)
+	// 立刻取消，后面的查库都会报错。
+	cancel()
+	// 有效会话遇到库故障，要照实回错而不是未登录。
+	if _, err := h.WAN.RequireAdmin(down, tok); err == nil || errors.Is(err, domain.ErrUnauthorized) {
+		// 不符即停：库故障被当成未登录。
+		t.Fatalf("require admin: %v", err)
+	}
+	// 登出遇到库故障同样照实回错。
+	if err := h.WAN.Logout(down, tok); err == nil || errors.Is(err, domain.ErrUnauthorized) {
+		// 不符即停：库故障被当成未登录。
+		t.Fatalf("logout: %v", err)
+	}
+	// 故障期间连登二十五次，超过总闸名额。
+	for i := range 25 {
+		// 每次都该是库故障，不是密码错，也不能被总闸挡下。
+		if _, err := h.WAN.Login(down, "w", "wan-secret"); err == nil || errors.Is(err, domain.ErrInvalidCredentials) || errors.Is(err, domain.ErrTooManyAttempts) {
+			// 不符即停：库故障被当成登录失败。
+			t.Fatalf("login %d: %v", i+1, err)
+		}
+	}
+	// 库恢复后正确密码立刻能登，说明名额没被扣。
+	if _, err := h.WAN.Login(ctx, "w", "wan-secret"); err != nil {
+		// 不符即停：故障期间扣了总闸。
+		t.Fatalf("login after recover: %v", err)
+	}
+	// 原来的会话也还有效。
+	if _, err := h.WAN.RequireAdmin(ctx, tok); err != nil {
+		// 不符即停：会话被误废。
+		t.Fatalf("session after recover: %v", err)
+	}
+	// 真没有的会话仍回未登录。
+	if _, err := h.WAN.RequireAdmin(ctx, "ghost"); !errors.Is(err, domain.ErrUnauthorized) {
+		// 不符即停：假令牌没按未登录拒绝。
+		t.Fatalf("ghost session: %v", err)
+	}
+}

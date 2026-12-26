@@ -170,16 +170,17 @@ type WeldDemoResult struct {
 
 // WeldRunQuery 是下钻每次起停的查询窗。
 type WeldRunQuery struct {
-	From       *time.Time // 发生时间起，含
-	To         *time.Time // 发生时间止，不含
-	PersonID   *uuid.UUID // 当时登录人
-	ProjectID  *uuid.UUID // 工程身份
-	NoProject  bool       // 只取没带工程身份的，有名字没身份的也算
-	OrgUnitID  *uuid.UUID // 人现在的所属组织
-	DirectOnly bool       // 只取厂直属
-	Day        *time.Time // 本厂时区日历日，只取年月日
-	Limit      int        // 每页条数；0 取默认，超上限按上限
-	Offset     int        // 跳过前几条
+	From        *time.Time // 发生时间起，含
+	To          *time.Time // 发生时间止，不含
+	PersonID    *uuid.UUID // 当时登录人
+	ProjectID   *uuid.UUID // 工程身份
+	NoProject   bool       // 只取没带工程身份的，有名字没身份的也算
+	ProjectName string     // 当时工程名，取汇总行里显示的那个；空表示不裁
+	OrgUnitID   *uuid.UUID // 人现在的所属组织
+	DirectOnly  bool       // 只取厂直属
+	Day         *time.Time // 本厂时区日历日，只取年月日
+	Limit       int        // 每页条数；0 取默认，超上限按上限
+	Offset      int        // 跳过前几条
 }
 
 // WeldRunPage 是下钻一页明细，带同条件下的总条数和合计。
@@ -427,7 +428,7 @@ func (s *Stats) ListWeldReport(ctx context.Context, token, group string, q WeldR
 func weldRunFilter(q WeldRunQuery, scope *store.WeldScope) store.WeldFactFilter {
 	return store.WeldFactFilter{
 		From: q.From, To: q.To, CreatorID: q.PersonID, ProjectID: q.ProjectID,
-		NoProject: q.NoProject, OrgUnitID: q.OrgUnitID, DirectOnly: q.DirectOnly, Day: q.Day,
+		NoProject: q.NoProject, ProjectName: q.ProjectName, OrgUnitID: q.OrgUnitID, DirectOnly: q.DirectOnly, Day: q.Day,
 		Scope: scope,
 	}
 }

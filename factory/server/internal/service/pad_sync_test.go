@@ -14,7 +14,9 @@ import (
 	"wmesh/factory/internal/platform/digest"
 	"wmesh/factory/internal/platform/domain"
 	"wmesh/factory/internal/platform/id"
+	"wmesh/factory/internal/platform/testpg"
 	factory "wmesh/factory/internal/service"
+	"wmesh/factory/internal/store"
 )
 
 // 示教器清单应是厂端列表去掉别人的个人级，别人的个人工程也拉不到。
@@ -671,5 +673,82 @@ func padSyncPullAll(t *testing.T, ctx context.Context, fac *factory.Service, tok
 			// 清单列了却拉不到，示教器会卡在被拒。
 			t.Fatalf("listed but not pullable %s %s %v", r.AssetID, r.Name, err)
 		}
+	}
+}
+
+// 单条正文读不出来仍要列在示教器清单里、不带摘要；漏了它示教器会把本机完好的那份删掉。
+func TestPadInboxKeepsUnreadableAsset(t *testing.T) {
+	// 准备无取消的上下文，后面每次调用都挂在上面。
+	ctx := context.Background()
+	// 自己建库并留下库连接，等下要直接弄坏一条正文。
+	db, fid := testpg.Fresh(t)
+	// 按这家厂装上厂服务。
+	fac := factory.NewService(store.Open(db, fid))
+	// 夹具不连 WAN，自签租约才能写正文。
+	if err := fac.Store().GrantLocalLease(ctx); err != nil {
+		// 把错误打出来并停住。
+		t.Fatal(err)
+	}
+	// 写本厂短码才能发号。
+	if err := fac.Store().PutFactoryShortCode(ctx, "F01"); err != nil {
+		// 把错误打出来并停住。
+		t.Fatal(err)
+	}
+	// 写入首个超管。
+	if _, err := fac.AcceptEnrollment(ctx, id.New(), "sa", "超管", personPass("sa")); err != nil {
+		// 把错误打出来并停住。
+		t.Fatal(err)
+	}
+	// 超管用默认口令登录拿会话。
+	sa := mustLogin(t, ctx, fac, "sa", personPass("sa"))
+	// 新建一份厂级工艺，等下把它的正文弄坏。
+	bad, err := fac.CreateFactoryProcess(ctx, sa, factory.WorkContext{}, "坏工艺", []byte(`{"current":1}`))
+	// 建工艺失败就停。
+	if err != nil {
+		// 把建工艺的错误打出来并停住。
+		t.Fatal(err)
+	}
+	// 再建一份好的作对照。
+	good, err := fac.CreateFactoryProcess(ctx, sa, factory.WorkContext{}, "好工艺", []byte(`{"current":2}`))
+	// 建工艺失败就停。
+	if err != nil {
+		// 把建工艺的错误打出来并停住。
+		t.Fatal(err)
+	}
+	// 直接改库弄坏正文，读它时会解不开。
+	if err := db.Exec("UPDATE assets SET content = ? WHERE id = ?", []byte("broken"), bad.ID).Error; err != nil {
+		// 改不了库就停。
+		t.Fatal(err)
+	}
+	// 在示教器上登录。
+	sess, err := fac.LoginPad(ctx, "sa", personPass("sa"))
+	// 登不上就停。
+	if err != nil {
+		// 把错误打出来并停住。
+		t.Fatalf("pad login: %v", err)
+	}
+	// 拉示教器清单，单条坏不该让整份失败。
+	box, err := fac.PadClientInbox(ctx, sess.Token)
+	// 清单拉不到就停。
+	if err != nil {
+		// 把拉清单的错误打出来并停住。
+		t.Fatal(err)
+	}
+	// 按身份找出两条，缺了就是零值。
+	refs := map[uuid.UUID]factory.ClosureRef{}
+	// 逐条收进表里。
+	for _, r := range box.Closures {
+		// 按资产身份记下。
+		refs[r.AssetID] = r
+	}
+	// 坏的那条要带着身份、修订、名称、级别和编号，摘要留空。
+	if r := refs[bad.ID]; r.Revision != bad.Revision || r.Name != bad.Name || r.Level != bad.Level || r.Code != bad.Code || len(r.Digest) != 0 {
+		// 漏了或字段不对就停。
+		t.Fatalf("unreadable ref %+v want %+v", r, bad)
+	}
+	// 好的那条照旧带摘要。
+	if r := refs[good.ID]; r.Revision != good.Revision || len(r.Digest) == 0 {
+		// 对照那条不对就停。
+		t.Fatalf("good ref %+v", r)
 	}
 }

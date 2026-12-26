@@ -95,6 +95,10 @@ func Hold(ctx context.Context, mqttURL, wanHTTP string, factoryID uuid.UUID, pri
 	opts.SetConnectTimeout(10 * time.Second)
 	// 准备断线通知，外层才能用新签名重拨。
 	lost := make(chan error, 1)
+	// 主循环里的下载挂在这上面，断线就取消；调用方的上下文不受影响。
+	live, drop := context.WithCancel(ctx)
+	// 离开时取消，不留上下文。
+	defer drop()
 	// 断线时把原因送出，外层重新签名再拨。
 	opts.SetConnectionLostHandler(func(_ mqtt.Client, err error) {
 		// 断线时只送出一次，已经有人在等就不再塞。
@@ -104,6 +108,8 @@ func Hold(ctx context.Context, mqttURL, wanHTTP string, factoryID uuid.UUID, pri
 		// 已经有断线在等就不再塞，避免堵住回调。
 		default:
 		}
+		// 中断主循环正在做的下载，不然要等 TCP 保活判死才轮到处理断线。
+		drop()
 	})
 	// 按这些参数建立会话，此时尚未拨号。
 	cli := mqtt.NewClient(opts)
@@ -188,6 +194,10 @@ func Hold(ctx context.Context, mqttURL, wanHTTP string, factoryID uuid.UUID, pri
 	binds := &bindLog{}
 	// 落地一条指令：正文在锁外先拉好，再占锁落库。
 	handle := func(hctx context.Context, cmd Cmd) error {
+		// 连接已断或正在离开就不再逐条往下拉，按不可达退回，重连后的首轮会补齐。
+		if hctx.Err() != nil {
+			return domain.ErrWANUnreachable
+		}
 		// 闭包和模版先在锁外拉正文，本厂已有同修订就整条跳过。
 		body, ok := fetchBody(hctx, pull, cmd, have, dirty.failed, applyClosure, applyTemplate)
 		// 已有、没人接或没拉到就不必落库。
@@ -222,8 +232,8 @@ func Hold(ctx context.Context, mqttURL, wanHTTP string, factoryID uuid.UUID, pri
 		}
 	}
 
-	// 回连首轮同步跑：租约、治理状态和绑定对账要先落地才进长循环。
-	if err := pullAndApply(ctx, pull, guard, handle, applyLease, reconcile, jobs, binds); err != nil {
+	// 回连首轮同步跑：租约、治理状态和绑定对账要先落地才进长循环；中途断线立刻停下。
+	if err := pullAndApply(live, pull, guard, handle, applyLease, reconcile, jobs, binds); err != nil {
 		return err
 	}
 	// 后台补拉跟随本条连接，派生子上下文好在离开时先停它。
@@ -299,8 +309,8 @@ func Hold(ctx context.Context, mqttURL, wanHTTP string, factoryID uuid.UUID, pri
 				slog.Warn("wan down signature rejected, dropped", "factory", factoryID, "typ", cmd.Typ, "err", err)
 				continue
 			}
-			// 落地失败就退出循环，外层重拨。
-			if err := handle(ctx, in); err != nil {
+			// 落地失败就退出循环，外层重拨；正文还在下载时断线也会立刻停下。
+			if err := handle(live, in); err != nil {
 				return err
 			}
 		// 到点就问有没有新包，一直连着也不漏。

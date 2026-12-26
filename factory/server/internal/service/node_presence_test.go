@@ -104,3 +104,33 @@ func TestPresenceUsesSessionClient(t *testing.T) {
 		t.Fatalf("payload device trusted %+v", rows[0])
 	}
 }
+
+// 没对上臂时示教器用本人身份连通道，在场上报不能把人的身份记成设备。
+func TestPresenceIgnoresPersonAsClient(t *testing.T) {
+	// 准备空上下文，后续调用都挂在这上面
+	ctx := context.Background()
+	// 起一套测试库和厂服务，起不来则本例无法开始
+	h := New(t)
+	// 建厂并种初始超管，失败则本步验收不能继续
+	_, fac, err := h.Provision(ctx, "sa", "超管")
+	// 建厂失败就停，避免带着错误继续验
+	if err != nil {
+		// 建厂失败就把原因打出并停掉本例
+		t.Fatal(err)
+	}
+	// 登录取出令牌，登不上则后面没有身份
+	saTok := mustLogin(t, ctx, fac, "sa", personPass("sa"))
+	// 建人并授角色，失败则夹具缺这个身份
+	op := mustCreateRole(t, ctx, fac, saTok, "op", "op-pass-1", factory.RoleOperator)
+	// 没读到臂号，上报里也没有臂号
+	raw, _ := json.Marshal(map[string]any{"typ": "presence", "version": 52, "versionName": "6.1.1"})
+	// 以本人身份连着通道送上在场上报
+	fac.HandleAppUp(ctx, op.acc.ID, op.acc.ID, raw)
+	// 列出人员登录记录
+	rows, err := fac.ListPersonLogins(ctx, saTok, op.acc.ID)
+	// 现场照记，设备必须留空
+	if err != nil || len(rows) != 1 || rows[0].ClientID != nil {
+		// 人的身份被当成设备，打出登录记录
+		t.Fatalf("presence as person %+v %v", rows, err)
+	}
+}

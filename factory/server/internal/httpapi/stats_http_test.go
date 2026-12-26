@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -245,6 +246,20 @@ func TestWeldFactsHTTP(t *testing.T) {
 	if gjson(t, body, "total") != "3" || gjson(t, body, "lengthMm") != "2000" || gjson(t, body, "durationSec") != "115" {
 		// 与预期不符就停测，避免后面连环误判。
 		t.Fatalf("runs totals %s", body)
+	}
+	// 按工程名下钻，对不上名字的一条都不该有，说明参数传到了底。
+	code, body = do(t, srv, "GET", base+"/weld-runs?projectName="+url.QueryEscape("没有这个工程"), saTok, "")
+	// 总数不是零则失败。
+	if code != http.StatusOK || gjson(t, body, "total") != "0" {
+		// 与预期不符就停测，避免后面连环误判。
+		t.Fatalf("runs by name %d %s", code, body)
+	}
+	// 没带工程名的那条，按汇总里显示的名字要能取到。
+	code, body = do(t, srv, "GET", base+"/weld-runs?projectId=none&projectName="+url.QueryEscape("未关联工程"), saTok, "")
+	// 取不到厂直属那条则失败。
+	if code != http.StatusOK || !strings.Contains(body, idC) {
+		// 与预期不符就停测，避免后面连环误判。
+		t.Fatalf("runs unset project %d %s", code, body)
 	}
 	// 每页一条，总数仍是三条。
 	code, body = do(t, srv, "GET", base+"/weld-runs?limit=1&offset=1", saTok, "")

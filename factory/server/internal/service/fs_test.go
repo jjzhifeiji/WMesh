@@ -1849,3 +1849,48 @@ func TestPersonalAssetListHiddenFromColleague(t *testing.T) {
 		t.Fatal("sa cannot see personal asset")
 	}
 }
+
+// 云端已删的平台工艺，晚到的旧目录不能再把它的文件节点建回来。
+func TestPlatformFSLayoutSkipsRetracted(t *testing.T) {
+	// 准备贯穿本用例的上下文，不设截止时间。
+	ctx := context.Background()
+	// 起一套隔离厂库，起不来则本用例没有库可测。
+	h := New(t)
+	// 开通本厂，供后面步骤使用，失败则前提断了。
+	seed, fac, err := h.Provision(ctx, "sa", "超管")
+	// 开通本厂没成功，后面的断言就没有依据。
+	if err != nil {
+		// 开通本厂失败即停，不能把这一步的失败当成通过。
+		t.Fatal(err)
+	}
+	// 拼一条要被云端删掉的平台工艺。
+	gone := platProc("已删工艺", 1, []byte("gone"))
+	// 拼一条留着的平台工艺。
+	kept := platProc("在用工艺", 1, []byte("kept"))
+	// 收下要删的那条。
+	deliverPlatProc(t, ctx, fac, seed, gone)
+	// 收下留着的那条。
+	deliverPlatProc(t, ctx, fac, seed, kept)
+	// 云端删除，本厂撤回副本和文件节点。
+	if err := fac.RetractPlatformDelivery(ctx, gone.ID); err != nil {
+		// 撤回失败即停。
+		t.Fatalf("retract: %v", err)
+	}
+	// 晚到的旧目录还列着已删的那条。
+	layout := factory.PlatformFSLayout{
+		Kind:  factory.KindProcess,
+		Files: []store.FSFileHint{{AssetID: gone.ID}, {AssetID: kept.ID}},
+	}
+	// 按旧目录对齐，不能报错。
+	if err := fac.Store().ApplyPlatformFSLayout(ctx, layout); err != nil {
+		// 对齐失败即停。
+		t.Fatalf("layout: %v", err)
+	}
+	// 已删的那条不该再有文件节点。
+	if n, err := fac.Store().FSFileByAsset(ctx, gone.ID); !errors.Is(err, domain.ErrNotFound) {
+		// 又建出来就停。
+		t.Fatalf("retracted file back %+v %v", n, err)
+	}
+	// 留着的那条照旧挂在平台根下。
+	wantFilePlaced(t, ctx, fac, store.FSFileHint{AssetID: kept.ID})
+}

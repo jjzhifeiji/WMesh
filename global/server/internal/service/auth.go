@@ -59,7 +59,11 @@ func (s *Auth) Login(ctx context.Context, loginName, password string) (string, e
 	}
 	// 失败一律记拒绝；不存在也当口令错，不记密码。
 	admin, err := s.store.AdminByLogin(ctx, loginName)
-	// 会话或账号无效就拒绝。
+	// 库连不上等内部故障照实交回，不当密码错，也不扣总闸名额。
+	if err != nil && !errors.Is(err, domain.ErrNotFound) {
+		return "", err
+	}
+	// 没有这个登录名就拒绝。
 	if err != nil {
 		// 登录失败扣总闸一个名额，成功不扣。
 		s.loginFails.Allow()
@@ -204,6 +208,10 @@ func (s *Auth) Logout(ctx context.Context, token string) error {
 	sess, err := s.store.SessionByTokenHash(ctx, secret.TokenHash(token))
 	// 这一步失败就停，避免留下半截。
 	if err != nil {
+		// 没有这条会话或已过期才算未登录；库故障照实交回。
+		if !errors.Is(err, domain.ErrSessionExpired) && !errors.Is(err, domain.ErrNotFound) {
+			return err
+		}
 		// 没找到会话也记拒绝。
 		s.auditAnon(ctx, nil, "logout", "wan")
 		return domain.ErrUnauthorized
@@ -217,11 +225,16 @@ func (s *Auth) Logout(ctx context.Context, token string) error {
 }
 
 // RequireAdmin 用会话取出当前 WAN 管理员；会话无效则拒绝。
+// 只有令牌对不上或已过期才回未登录，库读失败照实交回，免得把在线的管理员踢回登录页。
 func (s *kernel) RequireAdmin(ctx context.Context, token string) (Admin, error) {
 	// 按令牌哈希取会话；无效则拒绝。
 	sess, err := s.store.SessionByTokenHash(ctx, secret.TokenHash(token))
 	// 这一步失败就停，避免留下半截。
 	if err != nil {
+		// 库连不上等内部故障照实交回，回 5xx 而不是 401。
+		if !errors.Is(err, domain.ErrSessionExpired) && !errors.Is(err, domain.ErrNotFound) {
+			return Admin{}, err
+		}
 		return Admin{}, domain.ErrUnauthorized
 	}
 	// 按管理员处理，失败就不能继续。

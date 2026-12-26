@@ -80,48 +80,65 @@ func (s *Store) RenameOrgUnit(ctx context.Context, unitID uuid.UUID, name string
 	return nil
 }
 
+// orgTreeLockKey 组织树改挂的库内 advisory lock 键；一个库只有一家厂，全树共用这一把。
+const orgTreeLockKey int64 = 0x574d4f726754
+
+// lockOrgTree 在事务里取组织树锁，事务结束自动放开。
+func lockOrgTree(tx *gorm.DB) error {
+	// 改挂排成一队，后到的等前面提交后再查环。
+	return tx.Exec("SELECT pg_advisory_xact_lock(?)", orgTreeLockKey).Error
+}
+
 // ReparentOrgUnit 改挂前检查不能挂到自己或后代，避免把树打成环。
+// 拿树锁后查环和改挂同一事务，两人反向互挂也只成一个。
 func (s *Store) ReparentOrgUnit(ctx context.Context, unitID uuid.UUID, parentID *uuid.UUID) error {
-	// 指定了父级就挂过去，否则留在根上。
+	// 不能挂到自己身上。
 	if parentID != nil && *parentID == unitID {
 		return domain.ErrCycle
 	}
-	// 指定了父级就挂过去，否则留在根上。
-	if parentID != nil {
-		// 节点必须仍有效，停用的不能再当上下文。
-		if err := s.assertUnitActive(ctx, *parentID); err != nil {
+	// 查环和改父级放进同一事务，中间不让别的改挂插进来。
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// 先拿树锁，查环读到的才是前一个改挂已提交的结果。
+		if err := lockOrgTree(tx); err != nil {
 			return err
 		}
-		// 先检查会不会成环，结果留给紧跟着的判断。
-		cycle, err := s.wouldCycle(ctx, unitID, *parentID)
-		// 检查会不会成环失败就停，避免带着错误继续。
-		if err != nil {
-			return err
+		// 指定了父级就挂过去，否则留在根上。
+		if parentID != nil {
+			// 节点必须仍有效，停用的不能再当上下文。
+			if err := assertUnitActiveTx(tx, *parentID); err != nil {
+				return err
+			}
+			// 先检查会不会成环，结果留给紧跟着的判断。
+			cycle, err := wouldCycle(tx, unitID, *parentID)
+			// 检查会不会成环失败就停，避免带着错误继续。
+			if err != nil {
+				return err
+			}
+			// 会成环就拒绝改挂。
+			if cycle {
+				return domain.ErrCycle
+			}
 		}
-		// 会成环就拒绝改挂。
-		if cycle {
-			return domain.ErrCycle
+		// 只改点名的列，避免把别的字段写成零值。
+		res := tx.Model(&OrgUnit{}).Where("id = ?", unitID).Update("parent_id", parentID)
+		// 更新失败则交回库错误，不能当成已经改完。
+		if res.Error != nil {
+			// 检查约束不通过就改成业务拒绝。
+			if domain.IsCheckViolation(res.Error) {
+				return domain.ErrCycle
+			}
+			return res.Error
 		}
-	}
-	// 只改点名的列，避免把别的字段写成零值。
-	res := s.db.WithContext(ctx).Model(&OrgUnit{}).Where("id = ?", unitID).Update("parent_id", parentID)
-	// 更新失败则交回库错误，不能当成已经改完。
-	if res.Error != nil {
-		// 检查约束不通过就改成业务拒绝。
-		if domain.IsCheckViolation(res.Error) {
-			return domain.ErrCycle
+		// 没有改到行就当目标不存在。
+		if res.RowsAffected == 0 {
+			return domain.ErrNotFound
 		}
-		return res.Error
-	}
-	// 没有改到行就当目标不存在。
-	if res.RowsAffected == 0 {
-		return domain.ErrNotFound
-	}
-	return nil
+		return nil
+	})
 }
 
-// wouldCycle 沿新父上走，碰到自己或已见过的节点就是环。
-func (s *Store) wouldCycle(ctx context.Context, nodeID, newParent uuid.UUID) (bool, error) {
+// wouldCycle 在事务里沿新父上走，碰到自己或已见过的节点就是环。
+func wouldCycle(tx *gorm.DB, nodeID, newParent uuid.UUID) (bool, error) {
 	// 从当前节点往上收集，直到厂根。
 	current := &newParent
 	// 准备去重或保留集合，避免重复和误删。
@@ -141,7 +158,7 @@ func (s *Store) wouldCycle(ctx context.Context, nodeID, newParent uuid.UUID) (bo
 		// 准备承接查到的组织节点。
 		var u OrgUnit
 		// 按条件取一行失败就停，避免带着错误继续。
-		if err := s.db.WithContext(ctx).Select("parent_id").First(&u, "id = ?", *current).Error; err != nil {
+		if err := tx.Select("parent_id").First(&u, "id = ?", *current).Error; err != nil {
 			// 没有这一行就当成不存在。
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return false, domain.ErrNotFound

@@ -320,6 +320,8 @@ func parseWeldRunQuery(r *http.Request) (service.WeldRunQuery, error) {
 	if err := parseWeldPersonProject(r, &q); err != nil {
 		return service.WeldRunQuery{}, err
 	}
+	// 读取当时的工程名，工程改过名时只取这一行名字下的焊次；空着不限制。
+	q.ProjectName = r.URL.Query().Get("projectName")
 	// 读取组织筛选，特殊值表示只要厂直属。
 	orgRaw := r.URL.Query().Get("orgUnitId")
 	// 指定厂直属时，只看没有发生节点的焊次。
