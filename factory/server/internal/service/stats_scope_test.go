@@ -358,6 +358,30 @@ func TestWeldReportPersonProjectFilter(t *testing.T) {
 		// 断言没通过就停，结果和这条用例的预期不一致。
 		t.Fatalf("operator project: %d %d", n, sum)
 	}
+	// 工程 X 改名后再焊一次，汇总里同一身份分成两行。
+	if out, err := fac.FlushWeldFacts(ctx, saTok, []factory.WeldFact{weld(opA, projX, "工程X改名", 30, base)}); err != nil || len(out.Accepted) != 1 {
+		// 断言没通过就停，结果和这条用例的预期不一致。
+		t.Fatalf("flush renamed: %+v %v", out, err)
+	}
+	// 按工程汇总，每一行都拿自己的身份和名字去下钻。
+	rows, err := fac.ListWeldReport(ctx, saTok, "project", factory.WeldRunQuery{}, time.UTC)
+	// X 两个名字、Y、未关联、有名字没身份，共五行。
+	if err != nil || len(rows) != 5 {
+		// 断言没通过就停，结果和这条用例的预期不一致。
+		t.Fatalf("project rows: %+v %v", rows, err)
+	}
+	// 逐行核对，展开的明细必须和这一行的合计对得上。
+	for _, r := range rows {
+		// 没身份的行按无工程筛。
+		q := factory.WeldRunQuery{ProjectID: r.ProjectID, NoProject: r.ProjectID == nil, ProjectName: r.ProjectName, Limit: 10}
+		// 按这一行下钻。
+		got, err := fac.ListWeldRuns(ctx, saTok, q)
+		// 条数或焊长对不上就停。
+		if err != nil || got.Total != r.RunCount || got.LengthMM != r.LengthMM {
+			// 断言没通过就停，结果和这条用例的预期不一致。
+			t.Fatalf("drill %s: %+v want %+v %v", r.ProjectName, got, r, err)
+		}
+	}
 }
 
 // 造一条焊事实，只绑人；组织按人现在的所属组织算。

@@ -94,7 +94,11 @@ function GroupRuns({ tab, row, from, to, filter }: { tab: WeldGroup; row: WeldRe
   const f: WeldRunFilter = { ...filter };
   let rangeFrom = from;
   let rangeTo = to;
-  if (tab === "project") f.projectId = row.projectId ?? "none";
+  if (tab === "project") {
+    f.projectId = row.projectId ?? "none";
+    // 按工程分行是「身份 + 当时名字」，只带身份会把改名前后的焊次混在一起。
+    f.projectName = row.projectName;
+  }
   if (tab === "person") f.personId = row.personId;
   if (tab === "org") f.orgUnitId = row.orgUnitId ?? "direct";
   if (tab === "day" && row.day) {
