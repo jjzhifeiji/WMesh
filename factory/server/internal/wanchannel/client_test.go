@@ -315,6 +315,92 @@ func TestHoldDropsWhenBrokerStops(t *testing.T) {
 	}
 }
 
+// 正文下载卡住时断线，通道应立刻按不可达退回去重拨；首轮和之后的实时下行都一样。
+func TestHoldDropsWhileDownloading(t *testing.T) {
+	// 两种卡住的位置各跑一遍。
+	for _, tc := range []struct {
+		name  string // 用例名
+		first bool   // 真：首轮索引里就带闭包；假：连上后经下行推来
+	}{{"首轮", true}, {"下行", false}} {
+		// 按位置单独跑一例。
+		t.Run(tc.name, func(t *testing.T) {
+			// 造一个工厂身份，后面用来对回执。
+			fid := uuid.New()
+			// 生成本厂签发钥，连接时用来签名。
+			_, priv, err := nodekey.Generate()
+			// 签发钥生不出来就停测，后面无法签名。
+			if err != nil {
+				// 这一步失败就停测，避免后面断言失真。
+				t.Fatal(err)
+			}
+			// 留下代理句柄，后面才能把代理关掉。
+			srv, mqttAddr := startAllowBroker(t)
+			// 测完放开卡住的下载，替身才关得掉。
+			release := make(chan struct{})
+			// 正文一直不回，直到用例收尾。
+			stuck := func(int32, http.ResponseWriter) { <-release }
+			// 首轮用例才在整轮索引里带闭包。
+			st := newResyncStub(t, func(kind string) []any {
+				// 下行用例的首轮是空的。
+				if !tc.first || kind != "" {
+					return nil
+				}
+				// 回两条闭包，断线后第二条也不该再去拉。
+				return []any{
+					map[string]any{"typ": "closure", "assetId": uuid.NewString(), "kind": "process", "revision": 1},
+					map[string]any{"typ": "closure", "assetId": uuid.NewString(), "kind": "process", "revision": 1},
+				}
+			}, stuck)
+			// 比替身先收尾，放开卡住的下载。
+			t.Cleanup(func() { close(release) })
+			// 给这一轮限时，避免通道挂死拖住测试。
+			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+			// 离开时取消超时，避免计时器一直留着。
+			defer cancel()
+			// 接住通道退出原因，主流程不用堵住。
+			errCh := make(chan error, 1)
+			// 后台跑通道，主流程才能等结果或停机。
+			go func() {
+				// 有人接闭包，通道才会去拉正文。
+				errCh <- Hold(ctx, "tcp://"+mqttAddr, st.srv.URL, fid, priv, Trust{}, nil, nil, nil, func(json.RawMessage) error { return nil }, nil, nil, nil, nil, nil, nil, nil, nil)
+			}()
+			// 等整轮索引拉过，此时下行已经订上。
+			waitUntil(t, ctx, errCh, "first index", func() bool { return st.fullIndex.Load() >= 1 })
+			// 下行用例连上后再推闭包。
+			if !tc.first {
+				// 推一条闭包，主循环去拉正文。
+				publishDown(t, srv, fid, Cmd{Typ: CmdClosure, AssetID: uuid.NewString(), Kind: "process", Revision: 1})
+			}
+			// 等下载真的卡住。
+			waitUntil(t, ctx, errCh, "closure pull", func() bool { return st.closure.Load() >= 1 })
+			// 关掉代理，模拟断线。
+			if err := srv.Close(); err != nil {
+				// 代理关不掉就停测，后面的断言不准。
+				t.Fatal(err)
+			}
+			// 退出、或等过时限，谁先到走谁。
+			select {
+			// 退出原因必须是不可达，外层才会照常重拨。
+			case err := <-errCh:
+				// 不是不可达就停测。
+				if !errors.Is(err, domain.ErrWANUnreachable) {
+					// 断线后的错误不对就停测。
+					t.Fatalf("hold after drop: %v", err)
+				}
+			// 远早于二十秒探活和下载总时限就该退出。
+			case <-time.After(3 * time.Second):
+				// 还在等下载就停测。
+				t.Fatal("hold still waiting for download after drop")
+			}
+			// 断线后不该再去拉第二条。
+			if n := st.closure.Load(); n != 1 {
+				// 多拉了就停测。
+				t.Fatalf("closure pulls = %d", n)
+			}
+		})
+	}
+}
+
 // 连上后应报本进程版本，名录才看得到在线。
 func TestHoldReportsPresence(t *testing.T) {
 	// 造一个工厂身份，后面用来对回执。

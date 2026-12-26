@@ -943,7 +943,7 @@ func yieldPlatformNameTx(tx *gorm.DB, parentID, selfID uuid.UUID, name string) e
 	return mapFSErr(tx.Model(&fsNodeRow{}).Where("id = ?", occupant.ID).Updates(map[string]any{"name": alt, "updated_at": time.Now().UTC()}).Error)
 }
 
-// placeOrMovePlatformFileTx 已有文件则搬家；还没有且副本已在则先挂上。
+// placeOrMovePlatformFileTx 已有文件则搬家；还没有且副本已在则先挂上，已撤回的副本不算在。
 func placeOrMovePlatformFileTx(tx *gorm.DB, assetKind string, assetID, parentID uuid.UUID) error {
 	// 准备承接查到的目录节点。
 	var file fsNodeRow
@@ -953,8 +953,8 @@ func placeOrMovePlatformFileTx(tx *gorm.DB, assetKind string, assetID, parentID 
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		// 准备承接查到的平台副本。
 		var meta replicaRow
-		// 按条件取一行失败就停，避免带着错误继续。
-		if qerr := tx.Select("id", "kind", "name", "code").Where("id = ?", assetID).Order("revision DESC").First(&meta).Error; qerr != nil {
+		// 只认没撤回的：晚到的旧目录不能把云端已删的资产又挂回来。
+		if qerr := tx.Select("id", "kind", "name", "code").Where("id = ? AND retracted = ?", assetID, false).Order("revision DESC").First(&meta).Error; qerr != nil {
 			// 没有这一行就当成不存在。
 			if errors.Is(qerr, gorm.ErrRecordNotFound) {
 				return nil
