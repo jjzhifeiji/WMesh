@@ -134,7 +134,7 @@ func (s *Store) InsertGovernedAsset(ctx context.Context, in Asset) (Asset, error
 }
 
 // InsertGovernedAssetInto 写入一条资产并在同一事务里挂进指定文件夹；空父级挂树根。
-// orRoot 为假时挂不上就整笔回滚；为真时目录不在或不合适就改挂树根，只给示教器用。
+// orRoot 为假时挂不上就整笔回滚；为真时目录不在或不合适就改挂树根，给示教器和工程连带复制的工艺用。
 func (s *Store) InsertGovernedAssetInto(ctx context.Context, in Asset, parentID uuid.UUID, orRoot bool) (Asset, error) {
 	// 人必须已经在本厂，否则不继续写。
 	if err := s.assertPersonExists(ctx, in.CreatorID); err != nil {
@@ -236,9 +236,9 @@ func (s *Store) InsertGovernedAssetInto(ctx context.Context, in Asset, parentID 
 		}
 		// 个人树按创建人认主人，厂级树不记主人。
 		owner := ownerPtr(row.Level, row.CreatorID)
-		// 先定下文件挂点，示教器挂不上时退回树根。
+		// 先定下文件挂点，允许退回的挂不上时改挂树根。
 		at := parentID
-		// 只有示教器打开退回开关，网页挂不上就整笔回滚。
+		// 网页指定文件夹的不开退回开关，挂不上就整笔回滚。
 		if orRoot {
 			// 目标不合适就换成树根，库错误照样回滚。
 			fit, err := fitAssetParentTx(tx, row.Kind, row.Level, owner, parentID)
@@ -523,8 +523,8 @@ func guardProcessWeldKindTx(tx *gorm.DB, row governedAssetRow, weldKind string) 
 	return nil
 }
 
-// lockAssetDepsTx 对新钉且在本厂原件表里的依赖行加共享锁，并发改作业类型须等本笔提交；锁后类型对不上就拒绝。
-// kept 是当前行已有的依赖，改类型那边复查引用看得到它们，不必再锁；已收平台副本不在这张表，本厂改不了它的类型。
+// lockAssetDepsTx 对新钉的依赖行加共享锁，并发删除和改作业类型须等本笔提交；本厂和平台副本都没有或类型对不上就拒绝。
+// kept 是当前行已有的依赖，删除和改类型那边复查引用看得到它们，不必再锁；已收平台副本不在这张表，本厂删不了也改不了它。
 func lockAssetDepsTx(tx *gorm.DB, weldKind string, deps, kept []AssetDep) error {
 	// 已有依赖和已收过的身份都记在这里，免得重复去锁。
 	seen := make(map[uuid.UUID]struct{}, len(kept)+len(deps))
@@ -552,12 +552,16 @@ func lockAssetDepsTx(tx *gorm.DB, weldKind string, deps, kept []AssetDep) error 
 	}
 	// 准备承接锁到的身份和作业类型。
 	var got []governedAssetRow
-	// 共享锁住依赖行；正在改类型的要等它提交，改过的读到新类型。
+	// 共享锁住依赖行；正在删或改类型的要等它提交，删掉的取不到，改过的读到新类型。
 	if err := tx.Model(&governedAssetRow{}).Clauses(clause.Locking{Strength: "SHARE"}).Select("id", "weld_kind").Where("id IN ?", ids).Find(&got).Error; err != nil {
 		return err
 	}
+	// 记下锁到的原件身份，没锁到的要再查平台副本。
+	found := make(map[uuid.UUID]struct{}, len(got))
 	// 逐条核锁后读到的作业类型，事务外核过之后被改了也挡得住。
 	for _, d := range got {
+		// 这条在本厂原件表里。
+		found[d.ID] = struct{}{}
 		// 收成单层、多层或T排再比。
 		kind, err := NormalizeWeldKind(d.WeldKind)
 		// 类型不认或和工程不同就拒绝，工程和工艺必须同类型。
@@ -565,10 +569,34 @@ func lockAssetDepsTx(tx *gorm.DB, weldKind string, deps, kept []AssetDep) error 
 			return domain.ErrWeldKindMismatch
 		}
 	}
+	// 收集不在本厂原件表里的身份。
+	missing := make([]uuid.UUID, 0, len(ids))
+	// 逐条看有没有锁到。
+	for _, id := range ids {
+		// 没锁到的要么是平台工艺，要么刚被删。
+		if _, ok := found[id]; !ok {
+			// 留给下面查副本。
+			missing = append(missing, id)
+		}
+	}
+	// 全锁到了就不用查副本。
+	if len(missing) == 0 {
+		return nil
+	}
+	// 准备承接有副本的身份数。
+	var n int64
+	// 一件可能留着多个修订，按身份数；已撤回的也算有，能不能新钉由业务层判。
+	if err := tx.Model(&replicaRow{}).Where("id IN ?", missing).Distinct("id").Count(&n).Error; err != nil {
+		return err
+	}
+	// 本厂和副本都没有，说明依赖刚被删，按依赖缺失拒绝。
+	if n < int64(len(missing)) {
+		return domain.ErrAssetDependency
+	}
 	return nil
 }
 
-// DeleteGovernedAsset 物理删除本厂一条；调用方须先确认未被依赖。
+// DeleteGovernedAsset 物理删除本厂一条；仍被工程依赖则拒绝。
 func (s *Store) DeleteGovernedAsset(ctx context.Context, assetID uuid.UUID) error {
 	// 不核修订，内部回收和整夹删除走这里。
 	return s.deleteGoverned(ctx, assetID, 0)
@@ -584,47 +612,41 @@ func (s *Store) DeleteGovernedAssetAt(ctx context.Context, assetID uuid.UUID, ex
 	return s.deleteGoverned(ctx, assetID, expected)
 }
 
-// deleteGoverned 删原件和文件节点；expected 大于零时只删这一修订，对不上回修订冲突。
+// deleteGoverned 锁住原件并复查引用，再删文件节点和原件；expected 大于零时只删这一修订，对不上回修订冲突。
+// 正在绑它的事务提交后这里才往下查；先锁原件再动节点，和新建、改名的先后一致，不会互相等死。
 func (s *Store) deleteGoverned(ctx context.Context, assetID uuid.UUID, expected int64) error {
 	// 放进同一事务，中途失败就整单回滚。
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// 只取身份和修订，锁行用不着正文。
+		var locked governedAssetRow
+		// 排他锁住被删行，和绑依赖的共享锁互斥。
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id", "revision").First(&locked, "id = ?", assetID).Error; err != nil {
+			// 没有这一行就当成不存在。
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return domain.ErrNotFound
+			}
+			return err
+		}
+		// 带了期望修订就只删这一修订，别人刚改过的不删。
+		if expected > 0 && locked.Revision != expected {
+			return domain.ErrRevisionConflict
+		}
+		// 锁住后在事务里复查引用，并发刚绑上的也看得到。
+		used, err := assetReferencedTx(tx, assetID)
+		// 引用查不清就不删，不能当没被引用。
+		if err != nil {
+			return err
+		}
+		// 仍被工程依赖就拒绝，节点和原件都不动。
+		if used {
+			return domain.ErrReferenced
+		}
 		// 删除匹配行失败就停，避免带着错误继续。
 		if err := tx.Where("asset_id = ? AND node_kind = ?", assetID, FSNodeFile).Delete(&fsNodeRow{}).Error; err != nil {
 			return err
 		}
-		// 先按身份筛原件。
-		q := tx.Where("id = ?", assetID)
-		// 带了期望修订就只删这一修订，别人刚改过的不删。
-		if expected > 0 {
-			// 修订也要对上。
-			q = q.Where("revision = ?", expected)
-		}
-		// 删掉匹配行，没有行交给后面判断。
-		res := q.Delete(&governedAssetRow{})
-		// 更新失败则交回库错误，不能当成已经改完。
-		if res.Error != nil {
-			return res.Error
-		}
-		// 删到了就算完成。
-		if res.RowsAffected > 0 {
-			return nil
-		}
-		// 没带期望修订时没删到就是不存在。
-		if expected == 0 {
-			return domain.ErrNotFound
-		}
-		// 准备数一下这件还在不在。
-		var n int64
-		// 数不出就交回库错误，事务回滚。
-		if err := tx.Model(&governedAssetRow{}).Where("id = ?", assetID).Count(&n).Error; err != nil {
-			return err
-		}
-		// 已经没了就是不存在。
-		if n == 0 {
-			return domain.ErrNotFound
-		}
-		// 还在却没删到，是修订对不上，文件节点随事务回滚。
-		return domain.ErrRevisionConflict
+		// 行已锁住，按身份删掉原件。
+		return tx.Where("id = ?", assetID).Delete(&governedAssetRow{}).Error
 	})
 }
 
