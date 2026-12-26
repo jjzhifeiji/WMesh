@@ -36,7 +36,7 @@ func appTokenExpiry(pol ClientPolicy, now time.Time) time.Time {
 		return now.Add(time.Duration(pol.KeyTTLSeconds) * time.Second)
 	}
 	// 时效为零则不按时钟作废，远日表示一直有效
-	return time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC)
+	return store.AppSessionForever
 }
 
 // AcceptEnrollment 按 WAN 约定身份写入初始超管并当场自设密码。
@@ -153,8 +153,16 @@ func (s *Auth) Login(ctx context.Context, loginName, password string) (string, e
 		_ = s.audit(ctx, &p.ID, &loginName, "login", s.store.FactoryID().String(), audit.Deny)
 		return "", domain.ErrAccountDisabled
 	}
+	// 没有口令或对不上都算不对
+	matched := p.PasswordHash != nil && secret.VerifyPassword(*p.PasswordHash, password)
+	// 核口令要排队，这期间别的请求可能已把它锁上；对错都回同一句，不泄露猜没猜中
+	if s.logins.locked(key) {
+		// 记下登录被拒绝，写失败不改变结果
+		_ = s.audit(ctx, &p.ID, &loginName, "login", s.store.FactoryID().String(), audit.Deny)
+		return "", domain.ErrTooManyAttempts
+	}
 	// 还没有口令或口令不对，拒绝登录
-	if p.PasswordHash == nil || !secret.VerifyPassword(*p.PasswordHash, password) {
+	if !matched {
 		// 口令不对记一次失败，到上限就锁
 		s.logins.fail(key)
 		// 口令不对，记下登录被拒绝，写失败不改变结果
@@ -378,15 +386,8 @@ func (s *Auth) ResetPassword(ctx context.Context, token string, targetID uuid.UU
 	if err != nil {
 		return Account{}, err
 	}
-	// 重置后默认回到可登录
-	next := StatusActive
-	// 已停用则拒绝登录或保持停用只换口令
-	if p.Status == StatusDisabled {
-		// 原本停用的仍保持停用，只换口令
-		next = StatusDisabled
-	}
-	// 覆盖哈希；停用账号保持停用。旧会话立刻作废。
-	if err := s.store.ApplyPersonPassword(ctx, p.ID, hash, next); err != nil {
+	// 只覆盖哈希，不写状态：算哈希期间别人可能刚停用他，写回旧状态会把停用冲掉。旧会话立刻作废。
+	if err := s.store.ApplyPersonPassword(ctx, p.ID, hash, ""); err != nil {
 		// 记下重置口令被拒绝，写失败不改变结果
 		_ = s.audit(ctx, &acc.ID, &p.LoginName, "reset_password", p.ID.String(), audit.Deny)
 		return Account{}, err

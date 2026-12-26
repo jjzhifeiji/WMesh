@@ -111,3 +111,80 @@ func TestDeleteOtherAppSessionsKeepsNewest(t *testing.T) {
 		t.Fatalf("b after drop by missing: %v", err)
 	}
 }
+
+// 放宽登录时效时，在线示教器会话按登录时刻加新时效延长；缩短不提前，网页和已过期的不动。
+func TestSetClientPolicyExtendsAppSessions(t *testing.T) {
+	// 测试没有取消信号，用空白上下文即可。
+	ctx := context.Background()
+	// 单独起一套厂库，免得用例互相踩到。
+	facDB, facID := testpg.Fresh(t)
+	// 按这家厂的稳定身份打开库。
+	s := store.Open(facDB, facID)
+	// 建账号，会话要挂在他名下。
+	op, err := s.CreatePerson(ctx, "op", "操作员", "", false)
+	// 建账号失败就停测，避免后面没有前提。
+	if err != nil {
+		// 建账号失败就停测。
+		t.Fatalf("person: %v", err)
+	}
+	// 登录时按一小时时效写的到期时刻。
+	exp := time.Now().UTC().Add(time.Hour)
+	// 示教器会话，后面看它有没有跟着延长。
+	app, err := s.CreateAppSession(ctx, op.ID, "hash-app", exp)
+	// 建会话失败就停测。
+	if err != nil {
+		// 建示教器会话失败就停测。
+		t.Fatalf("app: %v", err)
+	}
+	// 网页会话，策略不该动它。
+	if _, err := s.CreateSession(ctx, op.ID, "hash-web", exp); err != nil {
+		// 建网页会话失败就停测。
+		t.Fatalf("web: %v", err)
+	}
+	// 已过期的示教器会话，放宽时效不能救活它。
+	if _, err := s.CreateAppSession(ctx, op.ID, "hash-old", time.Now().UTC().Add(-time.Minute)); err != nil {
+		// 建过期会话失败就停测。
+		t.Fatalf("old: %v", err)
+	}
+	// 读现行策略，后面只改时效。
+	pol, err := s.ClientPolicy(ctx)
+	// 读策略失败就停测。
+	if err != nil {
+		// 读策略失败就停测。
+		t.Fatalf("policy: %v", err)
+	}
+	// 依次放宽、缩短、改成直到退出，核对每次的到期时刻。
+	for _, c := range []struct {
+		ttl  int64     // 新时效秒
+		want time.Time // 示教器会话应有的到期时刻
+	}{
+		{86400, app.CreatedAt.Add(24 * time.Hour)},
+		{60, app.CreatedAt.Add(24 * time.Hour)},
+		{0, store.AppSessionForever},
+	} {
+		// 只换登录时效。
+		pol.KeyTTLSeconds = c.ttl
+		// 写入新策略。
+		if _, err := s.SetClientPolicy(ctx, pol); err != nil {
+			// 写策略失败就停测。
+			t.Fatalf("ttl %d: %v", c.ttl, err)
+		}
+		// 读回示教器会话，库里只存到微秒，差一毫秒以内算相等。
+		got, err := s.SessionByTokenHash(ctx, "hash-app")
+		// 到期时刻必须按登录时刻加新时效，且只延长。
+		if err != nil || got.ExpiresAt.Sub(c.want).Abs() > time.Millisecond {
+			// 到期时刻不对就停测。
+			t.Fatalf("ttl %d expires %s want %s %v", c.ttl, got.ExpiresAt, c.want, err)
+		}
+	}
+	// 网页会话的到期时刻保持原样。
+	if web, err := s.SessionByTokenHash(ctx, "hash-web"); err != nil || web.ExpiresAt.Sub(exp).Abs() > time.Millisecond {
+		// 网页会话被动了就停测。
+		t.Fatalf("web expires %s %v", web.ExpiresAt, err)
+	}
+	// 过期的示教器会话仍是过期。
+	if _, err := s.SessionByTokenHash(ctx, "hash-old"); !errors.Is(err, domain.ErrSessionExpired) {
+		// 过期会话被救活就停测。
+		t.Fatalf("old: %v", err)
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -296,4 +297,57 @@ func mustMe(t *testing.T, ctx context.Context, fac *factory.Service, tok string)
 		t.Fatal(err)
 	}
 	return acc.ID
+}
+
+// 重置密码和停用同时进行，停用不能被重置冲掉。
+func TestResetPasswordKeepsConcurrentDisable(t *testing.T) {
+	// 准备无取消的上下文，后面每次调用都挂在上面。
+	ctx := context.Background()
+	// 拉起隔离厂库，起不来说明测试库还没就绪。
+	h := New(t)
+	// 建厂并写下初始超管，失败则没有厂可测。
+	_, fac, err := h.Provision(ctx, "sa", "超管")
+	// 建厂失败就停，否则后面没有可靠结果。
+	if err != nil {
+		// 把建厂的错误打出来并停住。
+		t.Fatal(err)
+	}
+	// 超管用默认口令登录拿会话。
+	saTok := mustLogin(t, ctx, fac, "sa", personPass("sa"))
+	// 多跑几轮，停用才容易落在算哈希的那段时间里。
+	for _, name := range []string{"r1", "r2", "r3", "r4", "r5"} {
+		// 每轮新建一个有效账号。
+		p, err := fac.CreatePerson(ctx, saTok, name, name)
+		// 建人失败就停住。
+		if err != nil {
+			// 把错误打出来并停住。
+			t.Fatalf("create %s: %v", name, err)
+		}
+		// 接后台重置的结果。
+		done := make(chan error, 1)
+		// 后台重置密码。
+		go func() {
+			// 重置他的密码。
+			_, err := fac.ResetPassword(ctx, saTok, p.ID)
+			// 交回重置结果。
+			done <- err
+		}()
+		// 稍等重置读完人员行，再去停用。
+		time.Sleep(10 * time.Millisecond)
+		// 停用他。
+		if err := fac.DisableAccount(ctx, saTok, p.ID); err != nil {
+			// 停用失败就停住。
+			t.Fatalf("disable %s: %v", name, err)
+		}
+		// 重置本身应当成功。
+		if err := <-done; err != nil {
+			// 重置失败就停住。
+			t.Fatalf("reset %s: %v", name, err)
+		}
+		// 不管谁先谁后，账号都得是停用。
+		if got, err := fac.Store().PersonByID(ctx, p.ID); err != nil || got.Status != factory.StatusDisabled {
+			// 停用被冲掉就停住。
+			t.Fatalf("%s status %s %v", name, got.Status, err)
+		}
+	}
 }

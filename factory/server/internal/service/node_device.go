@@ -68,8 +68,16 @@ func (s *Node) LoginPad(ctx context.Context, loginName, password string) (PadSes
 		_ = s.audit(ctx, &p.ID, &loginName, "pad_login", s.store.FactoryID().String(), audit.Deny)
 		return PadSession{}, domain.ErrAccountDisabled
 	}
+	// 没有口令或对不上都算不对
+	matched := p.PasswordHash != nil && secret.VerifyPassword(*p.PasswordHash, password)
+	// 核口令要排队，这期间别的请求可能已把它锁上；对错都回同一句，不泄露猜没猜中
+	if s.logins.locked(key) {
+		// 记下厂网登录被拒绝，写失败不改变结果
+		_ = s.audit(ctx, &p.ID, &loginName, "pad_login", s.store.FactoryID().String(), audit.Deny)
+		return PadSession{}, domain.ErrTooManyAttempts
+	}
 	// 还没有口令或口令不对，拒绝登录
-	if p.PasswordHash == nil || !secret.VerifyPassword(*p.PasswordHash, password) {
+	if !matched {
 		// 口令不对记一次失败，到上限就锁
 		s.logins.fail(key)
 		// 口令不对，记下厂网登录被拒绝，写失败不改变结果
