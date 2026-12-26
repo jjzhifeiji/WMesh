@@ -31,6 +31,8 @@ type Harness struct {
 	admin *gorm.DB
 	// 已建厂编号到厂服务的对照。
 	factories map[uuid.UUID]*service.Service
+	// 最近建的那座厂的库，用例要占锁时直接用。
+	DB *gorm.DB
 }
 
 // 拉起每座厂独立的测试库，库起不来就没法验收。
@@ -48,7 +50,9 @@ func (h *Harness) Provision(ctx context.Context, saLogin, saDisplay string) (See
 	// 另开一座空库，失败说明管理库不允许建库。
 	_, dsn := testpg.CreateDB(h.t, h.admin, "wmesh_fac")
 	// 迁好库并装上厂服务，失败说明库还不能用。
-	svc := service.NewService(store.Open(testpg.OpenMigrated(h.t, dsn), facID))
+	h.DB = testpg.OpenMigrated(h.t, dsn)
+	// 服务和用例共用这块库。
+	svc := service.NewService(store.Open(h.DB, facID))
 	// 夹具不连 WAN，自签一把租约才能写厂库正文。
 	if err := svc.Store().GrantLocalLease(ctx); err != nil {
 		return Seeded{}, nil, err

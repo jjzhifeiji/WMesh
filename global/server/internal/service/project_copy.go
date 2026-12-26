@@ -13,8 +13,9 @@ import (
 )
 
 // copyPlatformProject 平台工程另存为新草稿：加密工艺保持原身份、修订记当前版，普通工艺复制成新的可用平台工艺并改指新身份。
+// 另交回本次新建的工艺身份，由整夹复制在后面失败时回收；自己失败时已在这里回收。
 // 普通工艺副本直接落可用：草稿工程发布时依赖须是可用工艺，副本落草稿会让新工程的依赖不成立。
-func (s *Assets) copyPlatformProject(ctx context.Context, token string, admin Admin, src Asset, name string) (Asset, error) {
+func (s *Assets) copyPlatformProject(ctx context.Context, token string, admin Admin, src Asset, name string) (Asset, []uuid.UUID, error) {
 	// 逐条依赖决定保留原引用还是复制一份，记下新建的工艺好回收。
 	deps, idMap, made, err := s.copyPlatformProjectDeps(ctx, admin, src.Deps)
 	// 依赖都备好了，再改写正文并落工程。
@@ -23,8 +24,12 @@ func (s *Assets) copyPlatformProject(ctx context.Context, token string, admin Ad
 		row, ierr := s.insertPlatformProjectCopy(ctx, admin, src, name, deps, idMap)
 		// 工程落成后再通知复制出的工艺，免得厂端拉到马上要回收的副本。
 		if ierr == nil {
+			// 交回的工艺身份，按建出的顺序排。
+			ids := make([]uuid.UUID, 0, len(made))
 			// 逐份通知厂端有新可用工艺。
 			for _, a := range made {
+				// 记下身份，调用方要回收时用。
+				ids = append(ids, a.ID)
 				// 通知厂端这份副本可拉。
 				s.notifyAsset(ctx, a)
 			}
@@ -33,19 +38,21 @@ func (s *Assets) copyPlatformProject(ctx context.Context, token string, admin Ad
 				// 通知厂端对齐平台工艺目录。
 				s.notifyPlatformFS(ctx, KindProcess)
 			}
-			return row, nil
+			return row, ids, nil
 		}
 		// 落工程失败，交给下面回收。
 		err = ierr
 	}
+	// 请求可能正是断开才失败的，回收不能跟着取消。
+	rctx := context.WithoutCancel(ctx)
 	// 半截失败时删掉本次复制出的工艺，免得留下没人用的副本。
 	for _, a := range made {
 		// 回收失败也返回原来的错误，不盖住真因。
-		_ = s.DeletePlatformAsset(ctx, token, a.ID)
+		_ = s.DeletePlatformAsset(rctx, token, a.ID)
 	}
 	// 另存被拒就留审计。
 	_ = s.audit(ctx, &admin.ID, nil, nil, "create_asset", assetTarget(src.ID, src.Revision), audit.Deny)
-	return Asset{}, err
+	return Asset{}, nil, err
 }
 
 // copyPlatformProjectDeps 加密工艺保持原身份、修订记当前版，普通工艺复制一份；交回新依赖、旧到新身份对照和本次新建的工艺。
@@ -94,11 +101,11 @@ func (s *Assets) copyPlatformProjectDeps(ctx context.Context, admin Admin, deps 
 		if p.Status != AssetAvailable {
 			return nil, nil, made, domain.ErrAssetNotAvailable
 		}
-		// 普通工艺复制一份，正文原样，仍可复制，直接可用。
-		row, err := s.store.InsertAsset(ctx, Asset{
+		// 普通工艺复制一份放在源工艺旁边，正文原样，仍可复制，直接可用；同名由库里带编号。
+		row, err := s.store.InsertAssetInto(ctx, Asset{
 			Kind: KindProcess, Name: p.Name, Status: AssetAvailable, Copyable: true, WeldKind: p.WeldKind,
 			Content: p.Content, Digest: digest.Sum(p.Content), CreatorID: admin.ID,
-		})
+		}, s.assetFolder(ctx, p.ID))
 		// 落库失败则整次拒绝。
 		if err != nil {
 			return nil, nil, made, err
@@ -111,8 +118,6 @@ func (s *Assets) copyPlatformProjectDeps(ctx context.Context, admin Admin, deps 
 		if err := s.audit(ctx, &admin.ID, nil, nil, "create_asset", assetTarget(row.ID, row.Revision), audit.Allow); err != nil {
 			return nil, nil, made, err
 		}
-		// 副本放到源工艺旁边，失败不影响已建成的资产。
-		s.placeCopyBeside(ctx, p.ID, row.ID)
 		// 新依赖钉到副本的当前修订。
 		out = append(out, AssetDep{ID: row.ID, Revision: row.Revision, Digest: row.Digest})
 		// 旧身份改指副本。

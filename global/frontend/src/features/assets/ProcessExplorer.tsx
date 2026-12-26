@@ -29,7 +29,8 @@ function rootLabel(n: FSNode) {
 
 export function fsNodeTitle(n: FSNode) {
   if (!n.parentId) return rootLabel(n);
-  return n.name || "未命名";
+  // 文件的节点名只是目录内的唯一键，撞名时带编号或停在旧名，显示用资产名
+  return (n.nodeKind === "file" && n.asset?.name) || n.name || "未命名";
 }
 
 /** 树上把各人的个人根收进这个分组；只是显示，不是真实目录，不能选中或放东西。 */

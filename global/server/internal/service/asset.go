@@ -160,13 +160,20 @@ func (s *Assets) CreatePlatformProcessIn(ctx context.Context, token, name string
 
 // CopyPlatformProcess 平台级工艺或工程另存为新草稿；不看可复制，原件正文原样拷贝，不套模版；工程里普通工艺复制一份，加密工艺保持原引用。
 func (s *Assets) CopyPlatformProcess(ctx context.Context, token string, assetID uuid.UUID, name string) (Asset, error) {
+	// 单件另存用不到连带建出的工艺身份，丢掉。
+	row, _, err := s.copyPlatformAsset(ctx, token, assetID, name)
+	return row, err
+}
+
+// copyPlatformAsset 另存的内部入口：另交回连带复制出的工艺身份，整夹复制后面失败时好一并回收。
+func (s *Assets) copyPlatformAsset(ctx context.Context, token string, assetID uuid.UUID, name string) (Asset, []uuid.UUID, error) {
 	// 只有 WAN 管理员能另存；停用拒绝。可复制只拦厂端升档，不拦云端另存。
 	admin, err := s.RequireAdmin(ctx, token)
 	// 无效就不能继续，不当已经登录。
 	if err != nil {
 		// 建资产被拒就留审计，不写正文。
 		s.auditAnon(ctx, nil, "create_asset", assetID.String())
-		return Asset{}, err
+		return Asset{}, nil, err
 	}
 	// 名字去掉首尾空白后须 1～64 字，和新建同一口径。
 	name, err = normalizeAssetName(name)
@@ -174,7 +181,7 @@ func (s *Assets) CopyPlatformProcess(ctx context.Context, token string, assetID 
 	if err != nil {
 		// 建资产被拒就留审计，不写正文。
 		_ = s.audit(ctx, &admin.ID, nil, nil, "create_asset", assetID.String(), audit.Deny)
-		return Asset{}, err
+		return Asset{}, nil, err
 	}
 	// 装入并核对摘要。
 	src, err := s.loadChecked(ctx, assetID)
@@ -182,13 +189,13 @@ func (s *Assets) CopyPlatformProcess(ctx context.Context, token string, assetID 
 	if err != nil {
 		// 建资产被拒就留审计，不写正文。
 		_ = s.audit(ctx, &admin.ID, nil, nil, "create_asset", assetID.String(), audit.Deny)
-		return Asset{}, err
+		return Asset{}, nil, err
 	}
 	// 种类不对或已停用就拒绝，和整夹复制预检同一口径。
 	if err := canCopyPlatform(src); err != nil {
 		// 建资产被拒就留审计，不写正文。
 		_ = s.audit(ctx, &admin.ID, nil, nil, "create_asset", assetTarget(src.ID, src.Revision), audit.Deny)
-		return Asset{}, err
+		return Asset{}, nil, err
 	}
 	// 工程另走：加密工艺保持原引用，普通工艺复制一份并改指新身份。
 	if src.Kind == KindProject {
@@ -204,16 +211,16 @@ func (s *Assets) CopyPlatformProcess(ctx context.Context, token string, assetID 
 	if err != nil {
 		// 建资产被拒就留审计，不写正文。
 		_ = s.audit(ctx, &admin.ID, nil, nil, "create_asset", name, audit.Deny)
-		return Asset{}, err
+		return Asset{}, nil, err
 	}
 	// 另存成功才记允许。
 	if err := s.audit(ctx, &admin.ID, nil, nil, "create_asset", assetTarget(row.ID, row.Revision), audit.Allow); err != nil {
-		return Asset{}, err
+		return Asset{}, nil, err
 	}
 	// 把副本放在原件旁边。
 	s.placeCopyBeside(ctx, src.ID, row.ID)
 	// 去掉正文再返回。
-	return stripContent(row), nil
+	return stripContent(row), nil, nil
 }
 
 // canCopyPlatform 另存的统一口径：只收工艺或工程，停用拒绝；单件另存和整夹预检共用。
