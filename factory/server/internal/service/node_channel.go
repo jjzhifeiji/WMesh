@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"wmesh/factory/internal/platform/applog"
 	"wmesh/factory/internal/platform/audit"
 	"wmesh/factory/internal/platform/clientmqtt"
 	"wmesh/factory/internal/platform/contentcrypt"
@@ -286,9 +287,16 @@ func (s *Closure) listPadAssetRefs(ctx context.Context, acc Account) ([]ClosureR
 	for _, a := range rows {
 		// 厂网对账用的修订和摘要
 		ref, err := s.refForPad(ctx, a.ID)
-		// 组不出来则这条不进对账清单
-		if err != nil {
+		// 确实没有了才不进对账清单
+		if errors.Is(err, domain.ErrNotFound) {
 			continue
+		}
+		// 只是这次没读出来，仍按列表里的身份和修订列出、不带摘要；漏了这条示教器会把本机那份删掉
+		if err != nil {
+			// 记下没读出来的这条，正文坏了要靠日志发现；示教器反复对账，同一失败不刷屏
+			applog.Repeat("pad-asset-ref:"+a.ID.String(), "read asset for pad inbox", err, "asset", a.ID, "revision", a.Revision)
+			// 修订相同又没有摘要，示教器不会重拉，只保住本机那份
+			ref = ClosureRef{AssetID: a.ID, Revision: a.Revision, Name: a.Name, Level: a.Level, Code: a.Code}
 		}
 		// 把这一条收进结果，漏了清单就不齐
 		out = append(out, ref)

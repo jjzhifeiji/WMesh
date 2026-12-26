@@ -86,8 +86,8 @@ func (s *Node) HandleAppUp(ctx context.Context, personID, clientID uuid.UUID, pa
 		AndroidRelease:     cmd.AndroidRelease,
 		NetworkName:        cmd.NetworkName,
 	}
-	// 会话里有本机身份才补上，没有则交给臂号对设备
-	if clientID != uuid.Nil {
+	// 会话里有本机身份才补上，没有则交给臂号对设备；没对上臂时用本人身份连接，那不是设备
+	if clientID != uuid.Nil && clientID != personID {
 		// 用会话鉴权过的本机，载荷里的自报号不能改它
 		snap.ClientID = &clientID
 	}
