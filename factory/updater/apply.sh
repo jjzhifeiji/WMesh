@@ -479,6 +479,29 @@ prune_one() {
   return 1
 }
 
+# 本机全部镜像（含悬空）的占用合计，按 ID 去重，单位字节；docker 问不到就不输出。
+images_total() {
+  it_ids=$(docker images -q --no-trunc 2>/dev/null) || return 0
+  it_ids=$(printf '%s\n' "$it_ids" | sort -u)
+  if [ -z "$it_ids" ]; then
+    printf 0
+    return 0
+  fi
+  # shellcheck disable=SC2086
+  it_sizes=$(docker image inspect -f '{{.Size}}' $it_ids 2>/dev/null) || return 0
+  printf '%s\n' "$it_sizes" | awk '{s+=$1} END {printf "%.0f", s}'
+}
+
+# 清理前后的占用差折成 MB/GB，换算和页面上「本机镜像 已用」一致；任一次没问到、或期间反而变大，都按 0。
+reclaimed_text() {
+  awk -v a="$1" -v b="$2" 'BEGIN {
+    d = (a == "" || b == "") ? 0 : a - b
+    if (d <= 0) printf "0B"
+    else if (d < 1073741824) printf "%.1f MB", d / 1048576
+    else printf "%.2f GB", d / 1073741824
+  }'
+}
+
 # prune.req：ALL=全部可清，否则只清这一条。读不到就停。
 prune_req_target() {
   tr -d '\n\r' < "$DIR/prune.req" 2>/dev/null || true
@@ -547,9 +570,10 @@ run_prune() {
   fi
   target=$(prune_req_target)
   if [ "$target" = "ALL" ]; then
-    out=$(prune_images 2>/dev/null || true)
-    reclaim=$(printf '%s\n' "$out" | sed -n 's/Total reclaimed space: //p' | tail -n 1)
-    [ -n "$reclaim" ] || reclaim=0B
+    # docker 自己报的释放量只含悬空镜像，不含上面逐条删掉的旧版标签，所以按清理前后的占用差算。
+    before=$(images_total)
+    prune_images >/dev/null 2>&1 || true
+    reclaim=$(reclaimed_text "$before" "$(images_total)")
     write_file "$DIR/prune.json" "$(printf '{"ok":true,"reclaimed":"%s"}' "$reclaim")"
     rm -f "$DIR/prune.req"
     return 0

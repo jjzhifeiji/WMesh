@@ -1194,10 +1194,22 @@ func validImageRef(ref string) bool {
 	if len(ref) > 256 || strings.ContainsAny(ref, " \t\n\r;|&$`'\"\\<>") {
 		return false
 	}
-	// 标签必须是仓库名加一个版本，才允许点名清。
-	host, tag, ok := strings.Cut(ref, ":")
-	// 缺版本、多冒号或空仓库名都拒绝，挡住命令字符。
-	return ok && host != "" && tag != "" && !strings.Contains(tag, ":")
+	// 仓库地址可以带端口（reg.local:5000/…），所以从最后一个冒号切出版本。
+	i := strings.LastIndex(ref, ":")
+	// 没有冒号就是没写版本，不能点名清。
+	if i < 0 {
+		return false
+	}
+	// 冒号前是仓库名，后面是版本。
+	repo, tag := ref[:i], ref[i+1:]
+	// 版本里带斜杠，说明切到的是端口，后面其实没写版本。
+	if tag == "" || strings.Contains(tag, "/") {
+		return false
+	}
+	// 端口只会出现在仓库地址里，最后一段名字为空或还带冒号都不合法。
+	name := repo[strings.LastIndex(repo, "/")+1:]
+	// 名字合法才算一条完整的镜像引用。
+	return name != "" && !strings.Contains(name, ":")
 }
 
 // 审计对象：点名用标签，一键清用 docker。

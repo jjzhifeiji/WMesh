@@ -631,6 +631,26 @@ func TestImageOccupancy(t *testing.T) {
 		// 不符即停：点名必须是旧镜像。
 		t.Fatalf("ref %q", jan.ref)
 	}
+	// 仓库地址带端口的旧版也要能点名清，换一份带端口的清单。
+	jan.raw = []byte(`{"kind":"app","used":8,"count":1,"items":[{"ref":"reg.local:5000/wmesh/app:1.1.40","id":"z","size":8,"keep":""}]}`)
+	// 带端口的引用要认得出仓库和版本。
+	if err := h.WAN.RequestImagePrune(ctx, tok, "reg.local:5000/wmesh/app:1.1.40"); err != nil {
+		// 合法引用被拒，说明把端口当成了版本。
+		t.Fatalf("port ref %v", err)
+	}
+	// 交给清理器的必须是完整引用，端口不能丢。
+	if jan.ref != "reg.local:5000/wmesh/app:1.1.40" {
+		// 清理目标不对就停。
+		t.Fatalf("port ref %q", jan.ref)
+	}
+	// 只有端口没写版本、缺名缺版本、名字里多冒号、带命令字符的都要挡在格式这一关。
+	for _, ref := range []string{"reg.local:5000/wmesh/app", "app", "app:", ":old", "reg.local:5000/:old", "app:a:b", "app:old;ls"} {
+		// 清单里也没有这些，必须报格式不对而不是找不到。
+		if err := h.WAN.RequestImagePrune(ctx, tok, ref); !errors.Is(err, domain.ErrInvalidName) {
+			// 坏引用没被挡住。
+			t.Fatalf("bad ref %q %v", ref, err)
+		}
+	}
 }
 
 // 假的换包进度来源，按设定交回 updater 结果。

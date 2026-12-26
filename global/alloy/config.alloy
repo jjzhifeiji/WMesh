@@ -106,5 +106,7 @@ loki.process "apps" {
 loki.write "loki" {
 	endpoint {
 		url = sys.env("LOKI_URL")
+		// 0 是一直重试。默认只重试 10 次（约 8 分半），断网更久就会丢掉较早的日志。
+		max_backoff_retries = 0
 	}
 }
