@@ -318,12 +318,12 @@ export function parseWelds(raw: string | undefined): Weld[] {
   }
 }
 
-// slotOptions 照示教器：包角几何只在示教器本机选，工程里所有工艺槽（含包角组）都只给焊接工艺；已挂上的包角工艺留着但不能再选，标出来好改。
+// slotOptions 照示教器：包角几何只在示教器本机选，工程里所有工艺槽（含包角组）都只给焊接参数，别的种类服务端一律不收；已挂上的留着但不能再选，标出来好改。
 function slotOptions(options: ProcessOption[] | undefined, value: string): ProcessOption[] {
   const all = options ?? [];
-  const out = all.filter((o) => !o.corner);
-  const wrong = value ? all.find((o) => o.value === value && o.corner) : undefined;
-  if (wrong) out.push({ ...wrong, disabled: true, label: `${wrong.label} · 包角工艺，请改选` });
+  const out = all.filter((o) => !o.corner && !o.notWeld);
+  const wrong = value ? all.find((o) => o.value === value && (o.corner || o.notWeld)) : undefined;
+  if (wrong) out.push({ ...wrong, disabled: true, label: `${wrong.label} · ${wrong.corner ? "包角工艺" : "不是焊接参数"}，请改选` });
   return out;
 }
 

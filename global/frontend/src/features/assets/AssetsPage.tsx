@@ -230,6 +230,8 @@ function AssetsBody({ kind }: { kind: AssetKind }) {
     if (isRevisionConflict(e)) void qc.invalidateQueries({ queryKey: assetKeys.all });
     message.error(editFailText(done, step, e));
   };
+  // 工艺弹窗的保存和「可复制」都用基准修订号提交，同时发会自己跟自己撞修订，所以互相挡住。
+  const savingProcess = rename.isPending || updateContent.isPending || setWeldKind.isPending;
   // 只在编辑弹窗里切；用基准修订号提交，成功后推进基准。
   const toggleCopyable = (row: Asset, copyable: boolean) => {
     if (row.copyable === copyable) return;
@@ -781,15 +783,17 @@ function AssetsBody({ kind }: { kind: AssetKind }) {
           platformAssets={assets.data ?? []}
           promoting={promote.isPending}
           onPickFactory={pickFactory}
-          onPromote={(assetId, outcome) => {
+          onPromote={(assetId) => {
             if (!factoryId) return;
+            // 工程升档会把引用换成平台身份，本地比摘要比不出变没变；记下升档前的平台那条，按服务端返回的修订判断。
+            const old = (assets.data ?? []).find((a) => a.id === assetId || a.sourceId === assetId);
             promote.mutate(
               { factoryId, assetId },
               {
-                onSuccess: () => {
-                  if (outcome === "same") message.success("正文未变，未重复升档");
-                  else if (outcome === "cover") message.success("已覆盖，未发布");
-                  else message.success("已升档，未发布");
+                onSuccess: (next) => {
+                  if (!old) message.success("已升档，未发布");
+                  else if (next.revision === old.revision) message.success("正文未变，未重复升档");
+                  else message.success("已覆盖，未发布");
                   closePromote();
                 },
                 onError: onErr,
@@ -803,7 +807,7 @@ function AssetsBody({ kind }: { kind: AssetKind }) {
         base={editing?.kind === "process" ? editBase : null}
         schema={processSchemaOf(editing?.templateId, processTpls.data)}
         kindLabel={processKindLabel(editing?.templateId, processTpls.data)}
-        saving={rename.isPending || updateContent.isPending || setWeldKind.isPending}
+        saving={savingProcess || setCopyable.isPending}
         onBaseContent={fillBaseContent}
         onClose={closeEdit}
         onSave={async (name, content, weldKind) => {
@@ -845,7 +849,7 @@ function AssetsBody({ kind }: { kind: AssetKind }) {
             <Space wrap>
               <CopyableSwitch
                 checked={editing.copyable}
-                disabled={editing.status === "disabled"}
+                disabled={editing.status === "disabled" || savingProcess}
                 loading={setCopyable.isPending && setCopyable.variables?.id === editing.id}
                 onToggle={(next) => toggleCopyable(editing, next)}
               />
@@ -1071,7 +1075,7 @@ function processPickerOptions(all: Asset[], pin: (p: Asset) => boolean, selected
     const ok = pin(p);
     if (!ok && !selectedSet.has(p.id)) continue;
     const extra = ok ? "" : ` · ${statusLabel(p.status)}`;
-    opts.push({ value: p.id, label: `${p.name} · r${p.revision}${extra}`, disabled: !ok, corner: Boolean(p.corner) });
+    opts.push({ value: p.id, label: `${p.name} · r${p.revision}${extra}`, disabled: !ok, corner: Boolean(p.corner), notWeld: !isWeldKind(p.templateId) });
   }
   for (const id of selected ?? []) {
     if (seen.has(id)) continue;
@@ -1172,6 +1176,8 @@ function EditModal({
         size="small"
         requiredMark={false}
         onFinish={(values) => {
+          // 保存或切「可复制」还没完时不提交，挡住回车。
+          if (saving) return;
           // 基准没建好也没确认读失败时不提交，挡住回车。
           if (!base || (!ready && !failed)) return;
           const content = values.content ?? "";

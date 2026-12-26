@@ -49,7 +49,7 @@ export function PromotePicker({
   platformAssets: Asset[];
   promoting: boolean;
   onPickFactory: (id: string) => void;
-  onPromote: (assetId: string, outcome: "same" | "cover" | "new") => void;
+  onPromote: (assetId: string) => void;
 }) {
   const fs = useFactoryFS(factoryId, kind);
   const nodes = fs.data ?? none;
@@ -250,7 +250,7 @@ function PromoteRow({
   platformAssets: Asset[];
   promoting: boolean;
   onOpen: () => void;
-  onPromote: (assetId: string, outcome: "same" | "cover" | "new") => void;
+  onPromote: (assetId: string) => void;
 }) {
   const tpls = useProcessTemplates();
   if (n.nodeKind === "folder") {
@@ -269,7 +269,8 @@ function PromoteRow({
   const weldText = asset && (asset.kind !== "process" || isWeldKind(asset.templateId)) ? weldKindLabel(asset.weldKind || WELD_SINGLE) : "";
   const level = String(asset?.level ?? "");
   const plat = asset ? platformAssets.find((a) => a.id === asset.id || a.sourceId === asset.id) : undefined;
-  const same = Boolean(plat && asset && plat.digest === asset.digest);
+  // 只改了适用作业也算有变更，和服务端升档的判断一致。
+  const same = Boolean(plat && asset && plat.digest === asset.digest && (plat.weldKind || WELD_SINGLE) === (asset.weldKind || WELD_SINGLE));
   const locked = level === "platform";
   const label = locked ? (plat && same ? "已是最新" : "已在云端") : same ? "已是最新" : plat ? "覆盖" : "升档";
   return (
@@ -301,7 +302,7 @@ function PromoteRow({
         style={{ flex: "none" }}
         onClick={() => {
           if (!asset || locked) return;
-          onPromote(asset.id, same ? "same" : plat ? "cover" : "new");
+          onPromote(asset.id);
         }}
       >
         {label}

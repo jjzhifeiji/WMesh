@@ -385,10 +385,10 @@ function AssetsBody({ kind }: { kind: AssetKind }) {
           <ProcessExplorer
             writable={(n) => {
               if (n.treeLevel === "platform") return false;
-              if (n.treeLevel === "factory") return true;
+              if (n.treeLevel === "factory") return isAdmin;
               return n.ownerId === meId || isFactoryAdmin;
             }}
-            canCreateFile={(n) => n.treeLevel === "factory" || (n.treeLevel === "personal" && n.ownerId === meId)}
+            canCreateFile={(n) => (n.treeLevel === "factory" && isAdmin) || (n.treeLevel === "personal" && n.ownerId === meId)}
             selectedAssetId={detailFor?.id ?? editFor?.id ?? null}
             query={fsQuery}
             weldFilter={fsWeld}
@@ -504,10 +504,10 @@ function AssetsBody({ kind }: { kind: AssetKind }) {
             noun="工程"
             writable={(n) => {
               if (n.treeLevel === "platform") return false;
-              if (n.treeLevel === "factory") return true;
+              if (n.treeLevel === "factory") return isAdmin;
               return n.ownerId === meId || isFactoryAdmin;
             }}
-            canCreateFile={(n) => n.treeLevel === "factory" || (n.treeLevel === "personal" && n.ownerId === meId)}
+            canCreateFile={(n) => (n.treeLevel === "factory" && isAdmin) || (n.treeLevel === "personal" && n.ownerId === meId)}
             selectedAssetId={detailFor?.id ?? editFor?.id ?? null}
             query={fsQuery}
             weldFilter={fsWeld}
@@ -1118,7 +1118,7 @@ function processPickerOptions(all: Asset[], pin: (p: Asset) => boolean, selected
     const ok = pin(p);
     if (!ok && !selectedSet.has(p.id)) continue;
     const extra = ok ? "" : ` · ${statusLabel(p.status)}`;
-    opts.push({ value: p.id, label: processLabel(p) + extra, disabled: !ok, corner: Boolean(p.corner) });
+    opts.push({ value: p.id, label: processLabel(p) + extra, disabled: !ok, corner: Boolean(p.corner), notWeld: !isWeldKind(p.templateId) });
   }
   for (const id of selected ?? []) {
     if (seen.has(id)) continue;
@@ -1129,12 +1129,12 @@ function processPickerOptions(all: Asset[], pin: (p: Asset) => boolean, selected
 
 function processSelectOptions(selected: string[] | undefined, pickable: Asset[], catalog: Asset[] = pickable) {
   const byId = new Map(catalog.map((p) => [p.id, p]));
-  const opts: ProcessOption[] = pickable.map((p) => ({ value: p.id, label: processLabel(p), corner: Boolean(p.corner) }));
+  const opts: ProcessOption[] = pickable.map((p) => ({ value: p.id, label: processLabel(p), corner: Boolean(p.corner), notWeld: !isWeldKind(p.templateId) }));
   const seen = new Set(pickable.map((p) => p.id));
   for (const id of selected ?? []) {
     if (seen.has(id)) continue;
     const p = byId.get(id);
-    opts.push({ value: id, label: p ? processLabel(p) : id, corner: Boolean(p?.corner) });
+    opts.push({ value: id, label: p ? processLabel(p) : id, corner: Boolean(p?.corner), notWeld: !isWeldKind(p?.templateId) });
     seen.add(id);
   }
   return opts;
