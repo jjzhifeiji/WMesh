@@ -15,28 +15,37 @@ import (
 
 // CopyAsset 网页「复制」入口：工程走复制工程，其余交给另存工艺。
 func (s *Assets) CopyAsset(ctx context.Context, token string, assetID uuid.UUID, name string) (Asset, error) {
+	// 单件复制用不到连带建出的工艺身份，丢掉。
+	row, _, err := s.copyAsset(ctx, token, assetID, name)
+	return row, err
+}
+
+// copyAsset 复制的内部入口：另交回工程连带复制出的工艺身份，整夹复制后面失败时好一并回收。
+func (s *Assets) copyAsset(ctx context.Context, token string, assetID uuid.UUID, name string) (Asset, []uuid.UUID, error) {
 	// 核对登录仍有效，未登录不去读元数据。
 	if _, err := s.RequireActive(ctx, token); err != nil {
-		return Asset{}, err
+		return Asset{}, nil, err
 	}
 	// 先读元数据看种类，读不到交给另存工艺统一记拒绝。
 	meta, err := s.loadAnyMeta(ctx, assetID)
 	// 是工程就按复制工程处理。
 	if err == nil && meta.Kind == KindProject {
 		// 加密工艺保持原身份，普通工艺另复制一份。
-		return s.CopyProject(ctx, token, assetID, name)
+		return s.copyProject(ctx, token, assetID, name)
 	}
 	// 工艺照旧另存为新草稿。
-	return s.CopyProcess(ctx, token, assetID, name)
+	row, err := s.CopyProcess(ctx, token, assetID, name)
+	return row, nil, err
 }
 
-// CopyProject 工程另存为新草稿：加密平台工艺保持原身份引用，普通工艺复制一份并改指新身份；平台级工程落成本厂厂级。
-func (s *Assets) CopyProject(ctx context.Context, token string, assetID uuid.UUID, name string) (Asset, error) {
+// copyProject 工程另存为新草稿：加密平台工艺保持原身份引用，普通工艺复制一份并改指新身份；平台级工程落成本厂厂级。
+// 另交回本次新建的工艺身份；自己失败时已在这里回收，不再交回。
+func (s *Assets) copyProject(ctx context.Context, token string, assetID uuid.UUID, name string) (Asset, []uuid.UUID, error) {
 	// 核对登录仍有效，后面的操作都靠这次会话。
 	acc, err := s.RequireActive(ctx, token)
 	// 登录已失效则拒绝，避免未登录的人继续。
 	if err != nil {
-		return Asset{}, err
+		return Asset{}, nil, err
 	}
 	// 去掉名字两端空白，空的下一步会拒绝。
 	name = strings.TrimSpace(name)
@@ -44,13 +53,13 @@ func (s *Assets) CopyProject(ctx context.Context, token string, assetID uuid.UUI
 	if name == "" {
 		// 创建被拒时补记审计，写失败仍维持拒绝。
 		_ = s.audit(ctx, &acc.ID, nil, "create_asset", assetID.String(), audit.Deny)
-		return Asset{}, domain.ErrInvalidName
+		return Asset{}, nil, domain.ErrInvalidName
 	}
 	// 名字太长焊次收不下，复制时就拒
 	if err := checkAssetNameLen(name); err != nil {
 		// 创建被拒时补记审计，写失败仍维持拒绝。
 		_ = s.audit(ctx, &acc.ID, nil, "create_asset", assetID.String(), audit.Deny)
-		return Asset{}, err
+		return Asset{}, nil, err
 	}
 	// 先读原件元数据，没有再看副本。
 	src, err := s.loadAnyMeta(ctx, assetID)
@@ -58,13 +67,13 @@ func (s *Assets) CopyProject(ctx context.Context, token string, assetID uuid.UUI
 	if err != nil {
 		// 创建被拒时补记审计，写失败仍维持拒绝。
 		_ = s.audit(ctx, &acc.ID, nil, "create_asset", assetID.String(), audit.Deny)
-		return Asset{}, err
+		return Asset{}, nil, err
 	}
 	// 是工程、未停用且有权看才能复制。
 	if err := s.canCopyProject(ctx, acc, src); err != nil {
 		// 创建被拒时补记审计，写失败仍维持拒绝。
 		_ = s.audit(ctx, &acc.ID, nil, "create_asset", assetTarget(src.ID, src.Revision), audit.Deny)
-		return Asset{}, err
+		return Asset{}, nil, err
 	}
 	// 本厂原件优先，没有再读已收副本。
 	src, err = s.loadAny(ctx, assetID)
@@ -72,7 +81,7 @@ func (s *Assets) CopyProject(ctx context.Context, token string, assetID uuid.UUI
 	if err != nil {
 		// 创建被拒时补记审计，写失败仍维持拒绝。
 		_ = s.audit(ctx, &acc.ID, nil, "create_asset", assetID.String(), audit.Deny)
-		return Asset{}, err
+		return Asset{}, nil, err
 	}
 	// 默认落成厂级；个人级源在下一行改回。
 	level := AssetLevelFactory
@@ -85,7 +94,7 @@ func (s *Assets) CopyProject(ctx context.Context, token string, assetID uuid.UUI
 	if err := s.canAuthorLevel(ctx, acc, level); err != nil {
 		// 创建被拒时补记审计，写失败仍维持拒绝。
 		_ = s.auditAt(ctx, &acc.ID, "create_asset", name, audit.Deny)
-		return Asset{}, err
+		return Asset{}, nil, err
 	}
 	// 逐条依赖决定保留原身份还是复制一份，记下新建的工艺好回收。
 	deps, idMap, made, err := s.copyProjectDeps(ctx, acc, level, src.Deps)
@@ -99,17 +108,19 @@ func (s *Assets) CopyProject(ctx context.Context, token string, assetID uuid.UUI
 		if err == nil {
 			// 副本尽量放到源文件旁边。
 			s.placeCopyBeside(ctx, src.ID, row.ID)
-			return row, nil
+			return row, made, nil
 		}
 	}
+	// 请求可能正是断开才失败的，回收不能跟着取消。
+	rctx := context.WithoutCancel(ctx)
 	// 半截失败时删掉本次复制出的工艺，免得留下没人用的副本。
 	for _, id := range made {
 		// 回收失败也返回原来的错误，不盖住真因。
-		_ = s.DeleteAsset(ctx, token, id)
+		_ = s.DeleteAsset(rctx, token, id)
 	}
 	// 复制被拒时补记审计，写失败仍维持拒绝。
 	_ = s.audit(ctx, &acc.ID, nil, "create_asset", assetTarget(src.ID, src.Revision), audit.Deny)
-	return Asset{}, err
+	return Asset{}, nil, err
 }
 
 // canCopyProject 复制工程的统一口径，单件复制和整夹复制预检共用。
@@ -210,7 +221,7 @@ func (s *kernel) pinProjectProcess(ctx context.Context, acc Account, level strin
 	return s.pinFactoryProcess(ctx, id)
 }
 
-// copyDepProcess 把工程依赖的普通工艺复制一份：正文原样，落成目标级别的可用件，放到源工艺旁边。
+// copyDepProcess 把工程依赖的普通工艺复制一份：正文原样，落成目标级别的可用件，和源工艺放同一文件夹。
 func (s *Assets) copyDepProcess(ctx context.Context, acc Account, level string, srcID uuid.UUID) (Asset, error) {
 	// 本厂原件优先，没有再读已收副本，摘要不符当坏的。
 	src, err := s.loadAny(ctx, srcID)
@@ -222,18 +233,11 @@ func (s *Assets) copyDepProcess(ctx context.Context, acc Account, level string, 
 	if src.Status != AssetAvailable {
 		return Asset{}, domain.ErrAssetNotAvailable
 	}
-	// 工程副本要能直接用，工艺副本落成可用件，不另走发布。
-	row, err := s.putGoverned(ctx, acc, assetPlace{}, Asset{
+	// 工程副本要能直接用，工艺副本落成可用件，不另走发布；同名由库里带编号，源在别的树就挂目标树根。
+	return s.putGoverned(ctx, acc, assetPlace{ParentID: s.assetFolder(ctx, src.ID), OrRoot: true}, Asset{
 		Kind: KindProcess, Level: level, Name: src.Name, Status: AssetAvailable, Copyable: true, WeldKind: src.WeldKind,
 		Content: src.Content, Digest: digest.Sum(src.Content), CreatorID: acc.ID,
 	})
-	// 落库失败则复制不算成功。
-	if err != nil {
-		return Asset{}, err
-	}
-	// 副本尽量放到源文件旁边，失败不影响已建成的资产。
-	s.placeCopyBeside(ctx, src.ID, row.ID)
-	return row, nil
 }
 
 // insertProjectCopy 改写正文引用、按目标级别核依赖，再落成工程草稿。

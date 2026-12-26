@@ -374,13 +374,20 @@ func (s *Assets) CopyFSNode(ctx context.Context, token string, nodeID, destID uu
 		return FSNode{}, err
 	}
 	// 递归复制到目标文件夹，原件不动。
-	row, err := s.copyFSInto(ctx, token, src, dest)
-	// 复制失败则删掉本次新建的顶层节点，再记拒绝。
+	row, made, err := s.copyFSInto(ctx, token, src, dest)
+	// 复制失败则删掉本次新建的顶层节点和连带复制出的工艺，再记拒绝。
 	if err != nil {
+		// 请求可能正是断开才失败的，回收不能跟着取消。
+		rctx := context.WithoutCancel(ctx)
 		// 已建出顶层文件夹才回收，尽量不留半截。
 		if row.ID != uuid.Nil {
 			// 回收失败也返回原来的错误，不盖住真因。
-			_ = s.DeleteFSNode(ctx, token, row.ID)
+			_ = s.DeleteFSNode(rctx, token, row.ID)
+		}
+		// 工程连带复制的工艺在工艺树里，删文件夹带不走；工程删完才没人引用，所以排在后面。
+		for _, id := range made {
+			// 回收失败也返回原来的错误，不盖住真因。
+			_ = s.DeleteAsset(rctx, token, id)
 		}
 		// 复制被拒时补记审计，原件保持不动。
 		_ = s.audit(ctx, &acc.ID, nil, "copy_fs", nodeID.String(), audit.Deny)
@@ -432,12 +439,26 @@ func (s *Assets) precheckFSCopy(ctx context.Context, acc Account, n FSNode) erro
 }
 
 // copyFSInto 递归复制到目标文件夹；出错时返回已建出的文件夹，由调用方回收。
-func (s *Assets) copyFSInto(ctx context.Context, token string, src, dest FSNode) (FSNode, error) {
+// 另交回工程连带复制出的工艺身份，成败都交，调用方失败时好一并删掉。
+func (s *Assets) copyFSInto(ctx context.Context, token string, src, dest FSNode) (FSNode, []uuid.UUID, error) {
+	// 起名先用节点名，文件夹没有别的名字。
+	wanted := src.Name
+	// 文件的节点名撞名时会带编号或停在旧名，只当目录里的唯一键，起名用资产名。
+	if src.NodeKind == store.FSNodeFile && src.AssetID != nil {
+		// 读出资产取它现在的名字。
+		a, err := s.loadAnyMeta(ctx, *src.AssetID)
+		// 资产读不到就停，后面也复制不了。
+		if err != nil {
+			return FSNode{}, nil, err
+		}
+		// 换成资产名去避重。
+		wanted = a.Name
+	}
 	// 目标下不撞名，占用了就加副本字样。
-	name, err := s.uniqueFSName(ctx, dest.ID, src.Name)
+	name, err := s.uniqueFSName(ctx, dest.ID, wanted)
 	// 起名失败则这次复制停下。
 	if err != nil {
-		return FSNode{}, err
+		return FSNode{}, nil, err
 	}
 	// 文件夹先建同名目录，再递归复制下级。
 	if src.NodeKind == store.FSNodeFolder {
@@ -445,54 +466,60 @@ func (s *Assets) copyFSInto(ctx context.Context, token string, src, dest FSNode)
 		folder, err := s.CreateFSFolder(ctx, token, dest.ID, name)
 		// 文件夹建失败则这次复制停下。
 		if err != nil {
-			return FSNode{}, err
+			return FSNode{}, nil, err
 		}
 		// 读出下级，准备递归复制或删除。
 		kids, err := s.store.ListFSChildren(ctx, src.ID)
 		// 下级读失败则交回已建的文件夹，好让调用方删掉。
 		if err != nil {
-			return folder, err
+			return folder, nil, err
 		}
+		// 攒下各级连带复制出的工艺。
+		made := []uuid.UUID{}
 		// 文件夹的下级继续复制，一个失败就停下。
 		for _, k := range kids {
+			// 这一支接着往下复制，工艺身份另外收着。
+			_, more, err := s.copyFSInto(ctx, token, k, folder)
+			// 失败的那一支也可能已建出工艺，先并进来。
+			made = append(made, more...)
 			// 下级失败则交回这层文件夹，连同已复制的一起回收。
-			if _, err := s.copyFSInto(ctx, token, k, folder); err != nil {
-				return folder, err
+			if err != nil {
+				return folder, made, err
 			}
 		}
-		return folder, nil
+		return folder, made, nil
 	}
 	// 文件节点没有资产则无法复制。
 	if src.AssetID == nil {
-		return FSNode{}, domain.ErrNotFound
+		return FSNode{}, nil, domain.ErrNotFound
 	}
 	// 文件按种类另存（工程连带复制普通工艺），再挂到目标目录。
-	copied, err := s.CopyAsset(ctx, token, *src.AssetID, name)
+	copied, made, err := s.copyAsset(ctx, token, *src.AssetID, name)
 	// 复制失败则目录复制停下。
 	if err != nil {
-		return FSNode{}, err
+		return FSNode{}, nil, err
 	}
 	// 按资产找到它的文件节点。
 	file, err := s.store.FSFileByAsset(ctx, copied.ID)
 	// 文件节点找不到则删掉刚建的副本，再停下。
 	if err != nil {
 		// 副本可能不在目标下，这里自己回收，失败不盖住真因。
-		_ = s.DeleteAsset(ctx, token, copied.ID)
-		return FSNode{}, err
+		_ = s.DeleteAsset(context.WithoutCancel(ctx), token, copied.ID)
+		return FSNode{}, made, err
 	}
 	// 新文件已经在目标下就不用再搬。
 	if file.ParentID != nil && *file.ParentID == dest.ID {
-		return file, nil
+		return file, made, nil
 	}
 	// 新文件若没落在目标下，再挂过去。
 	moved, err := s.MoveAssetInto(ctx, token, copied.ID, dest.ID)
 	// 挂不过去则删掉留在别处的副本，免得多出一份。
 	if err != nil {
 		// 回收失败也返回原来的错误，不盖住真因。
-		_ = s.DeleteAsset(ctx, token, copied.ID)
-		return FSNode{}, err
+		_ = s.DeleteAsset(context.WithoutCancel(ctx), token, copied.ID)
+		return FSNode{}, made, err
 	}
-	return moved, nil
+	return moved, made, nil
 }
 
 // uniqueFSName 目标文件夹下不撞名；已占用则加「副本」，原名过长先截短再接。
@@ -891,6 +918,17 @@ func (s *Assets) decorateFS(ctx context.Context, nodes []FSNode) ([]FSNodeView, 
 	return out, nil
 }
 
+// assetFolder 取资产文件所在的文件夹；查不到就给空身份，由调用方挂到树根。
+func (s *Assets) assetFolder(ctx context.Context, assetID uuid.UUID) uuid.UUID {
+	// 按资产找到它的文件节点。
+	file, err := s.store.FSFileByAsset(ctx, assetID)
+	// 没有文件节点或查失败都挂根，位置不影响资产能不能用。
+	if err != nil || file.ParentID == nil {
+		return uuid.Nil
+	}
+	return *file.ParentID
+}
+
 // placeCopyBeside 把副本文件放到源文件同一文件夹；失败不影响已建成的资产。
 func (s *Assets) placeCopyBeside(ctx context.Context, srcID, newID uuid.UUID) {
 	// 按资产找到它的文件节点。
@@ -916,7 +954,7 @@ func (s *Assets) placeCopyBeside(ctx context.Context, srcID, newID uuid.UUID) {
 // assetPlace 是新建资产要挂的目录位置，和建资产同一事务落定。
 type assetPlace struct {
 	ParentID uuid.UUID // 目标文件夹；空则挂对应树根
-	OrRoot   bool      // 挂不上就退回树根，只给示教器
+	OrRoot   bool      // 挂不上就退回树根，给示教器和工程连带复制的工艺
 }
 
 // checkNewAssetFolder 网页新建先核目标文件夹：读不到或不可写就整笔拒绝。

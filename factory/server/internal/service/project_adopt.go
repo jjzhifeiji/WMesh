@@ -369,8 +369,8 @@ func (s *kernel) copyPersonalToFactory(ctx context.Context, acc Account, srcID u
 	}
 	// 成功必须记上审计，没记上就删掉，当没做成。
 	if err := s.auditAt(ctx, &acc.ID, "create_asset", assetTarget(row.ID, row.Revision)+" from "+assetTarget(src.ID, src.Revision), audit.Allow); err != nil {
-		// 回收失败不盖住真因。
-		_ = s.store.DeleteGovernedAsset(ctx, row.ID)
+		// 回收不跟着请求取消，失败也不盖住真因。
+		_ = s.store.DeleteGovernedAsset(context.WithoutCancel(ctx), row.ID)
 		return Asset{}, err
 	}
 	return row, nil
@@ -379,6 +379,8 @@ func (s *kernel) copyPersonalToFactory(ctx context.Context, acc Account, srcID u
 // recyclePersonalCopies 工程没写成时删掉本次复制出的工艺；回收失败只留审计，不盖住真因。
 // 工程写进库后记审计失败也会走到这里，那时工程已钉着副本；被钉着的不能删，否则工程缺件。
 func (s *kernel) recyclePersonalCopies(ctx context.Context, acc Account, made []uuid.UUID) {
+	// 请求可能正是断开才失败的，回收不能跟着取消。
+	ctx = context.WithoutCancel(ctx)
 	// 逐条回收。
 	for _, id := range made {
 		// 删之前看有没有工程钉着。
