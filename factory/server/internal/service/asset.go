@@ -331,8 +331,10 @@ func (s *Assets) putGoverned(ctx context.Context, acc Account, at assetPlace, in
 		_ = s.auditAt(ctx, &acc.ID, "create_asset", in.Name, audit.Deny)
 		return Asset{}, err
 	}
-	// 成功必须记上审计，没记上则本次不算做成。
+	// 成功必须记上审计，没记上就删掉，当没做成。
 	if err := s.auditAt(ctx, &acc.ID, "create_asset", assetTarget(row.ID, row.Revision), audit.Allow); err != nil {
+		// 回收不跟着请求取消，失败也不盖住真因。
+		_ = s.store.DeleteGovernedAsset(context.WithoutCancel(ctx), row.ID)
 		return Asset{}, err
 	}
 	// 去掉正文再返回，避免工艺参数外泄。

@@ -213,8 +213,10 @@ func (s *Assets) copyPlatformAsset(ctx context.Context, token string, assetID uu
 		_ = s.audit(ctx, &admin.ID, nil, nil, "create_asset", name, audit.Deny)
 		return Asset{}, nil, err
 	}
-	// 另存成功才记允许。
+	// 另存成功才记允许，审计写不上就当没建成。
 	if err := s.audit(ctx, &admin.ID, nil, nil, "create_asset", assetTarget(row.ID, row.Revision), audit.Allow); err != nil {
+		// 刚建的一并删掉；不跟着请求取消，失败也不盖住真因。
+		_ = s.store.DeleteAssetAndRetract(context.WithoutCancel(ctx), row.ID)
 		return Asset{}, nil, err
 	}
 	// 把副本放在原件旁边。

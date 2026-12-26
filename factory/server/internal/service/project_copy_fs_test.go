@@ -345,3 +345,43 @@ func TestCopyFSUsesAssetName(t *testing.T) {
 		t.Fatalf("folder copy %+v %v", kids, err)
 	}
 }
+
+// 资产落库后允许审计写不上：刚建的工艺副本或工程草稿都要删掉，不能接口报失败却留下残件。
+func TestCopyProjectRecyclesWhenAuditFails(t *testing.T) {
+	// 分别断在工艺副本和工程草稿的审计上。
+	for _, kind := range []string{store.KindProcess, store.KindProject} {
+		// 每种断法各起一套库。
+		t.Run(kind, func(t *testing.T) {
+			// 起库登录。
+			f := newCopyFSFixture(t)
+			// 工程用的普通工艺。
+			proc := f.process(t, f.procRoot.ID, "普通工艺")
+			// 被复制的工程。
+			proj := f.project(t, f.projRoot.ID, "工程", proc.ID)
+			// 记下复制前的数量。
+			before := f.counts(t)
+			// 这一种资产多出一条之后，新建审计就写不进去。
+			for _, q := range []string{
+				// 多出一条后，新建审计一律报错。
+				`CREATE FUNCTION fail_create_audit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.action = 'create_asset' AND (SELECT count(*) FROM assets WHERE kind = '` + kind + `') > 1 THEN RAISE EXCEPTION 'audit down'; END IF; RETURN NEW; END $$`,
+				`CREATE TRIGGER fail_create_audit BEFORE INSERT ON audit_events FOR EACH ROW EXECUTE FUNCTION fail_create_audit()`,
+			} {
+				// 触发器装不上就验不了。
+				if err := f.h.DB.Exec(q).Error; err != nil {
+					// 带上原因停测。
+					t.Fatal(err)
+				}
+			}
+			// 审计写不上，复制应失败。
+			if _, err := f.svc.CopyAsset(context.Background(), f.tok, proj.ID, "副本"); err == nil {
+				// 带上原因停测。
+				t.Fatal("copy should fail when audit fails")
+			}
+			// 资产和两棵树都应原样。
+			if after := f.counts(t); after != before {
+				// 带上原因停测。
+				t.Fatalf("left behind: %v -> %v", before, after)
+			}
+		})
+	}
+}
