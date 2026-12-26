@@ -115,7 +115,7 @@ export function ClientPolicyPage() {
               extra={
                 <>
                   {ttl != null ? <Typography.Text strong>{ttlText(ttl)}。</Typography.Text> : null}
-                  0 表示直到主动退出；1 天 = 86400 秒。到期后下次打开须重新登录并清钥。已登录进程中途不踢出，可离线焊接。
+                  0 表示直到主动退出；1 天 = 86400 秒。从登录时算起，到点自动退回登录页，正在焊的等焊完再退。只连机械臂网时不能重新登录，要回厂网，时效请长过一个班。
                 </>
               }
               rules={[{ required: true, message: "请填写时效" }]}

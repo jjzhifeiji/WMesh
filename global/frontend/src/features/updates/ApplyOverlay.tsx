@@ -1,6 +1,6 @@
 import { Button, Modal, Progress, Typography } from "antd";
 import { useEffect, useState } from "react";
-import { http } from "@/shared/api/client";
+import { ApiError, http } from "@/shared/api/client";
 
 const KEY = "wmesh.wan.apply";
 const EVT = "wmesh-apply-start";
@@ -61,17 +61,19 @@ export function ApplyOverlay() {
     if (!job || fail || done) return;
     let stop = false;
     let down = false;
+    let reason = ""; // 服务在、但读不到更换结果的最近一次原因，超时时带上
     const began = Date.now();
     const tick = async () => {
       if (stop) return;
       if (Date.now() - began > LIMIT_MS) {
-        setFail("等候超时，请刷新后查看是否已装上");
+        setFail(`等候超时，请刷新后查看是否已装上${reason ? `。最后一次没读到结果：${reason}` : ""}`);
         return;
       }
       try {
         const health = await fetch("/healthz", { cache: "no-store" });
         if (!health.ok) throw new Error("down");
         const row = await http.get<ApplyRow>("/v1/software/apply");
+        reason = "";
         if (row.phase === "fail") {
           setFail(failText(row.error));
           setPct(100);
@@ -92,8 +94,16 @@ export function ApplyOverlay() {
           setPct(35);
           setLine("已确认，正在加载镜像");
         }
-      } catch {
+      } catch (e) {
+        // 服务明确回了 4xx 就是已经起来，只是现在不让读（比如重启后还没从云端领到租约），别说成断开。
+        if (e instanceof ApiError && e.status >= 400 && e.status < 500) {
+          reason = e.message;
+          setPct(80);
+          setLine(`服务已起来，暂时读不到更换结果：${reason}`);
+          return;
+        }
         down = true;
+        reason = "";
         setPct(60);
         setLine("服务已断开，正在更换镜像并重启");
       }
