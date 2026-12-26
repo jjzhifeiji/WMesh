@@ -97,5 +97,5 @@ for s in "${SIDES[@]}"; do
   esac
 done
 
-[[ "$SEEN_WAN" -eq 1 ]] && up_side global 云端 52080
-[[ "$SEEN_FAC" -eq 1 ]] && up_side factory 厂端 52081
+if [[ "$SEEN_WAN" -eq 1 ]]; then up_side global 云端 52080; fi
+if [[ "$SEEN_FAC" -eq 1 ]]; then up_side factory 厂端 52081; fi
