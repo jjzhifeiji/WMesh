@@ -16,7 +16,7 @@ type View = "form" | "json";
 // 还没保存的新模版在清单里占一行，用这个假身份选中它。
 const NEW_ID = "__new__";
 
-// Draft 当前选中那份的未保存改动；revision 记打开时的修订，列表刷新后修订变了就作废。
+// Draft 当前选中那份的未保存改动；revision 记开始改时的修订，保存按它提交；别处又存过就由人决定放弃还是盖过去。
 type Draft = { id: string; revision: number; name: string; schema: ContentSchema };
 
 function objectSchema(schema: ContentSchema | undefined): ContentSchema {
@@ -86,7 +86,7 @@ export function TemplatesPage() {
   const [selId, setSelId] = useState<string | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [view, setView] = useState<View>("form");
-  const [jsonText, setJsonText] = useState("");
+  const [jsonText, setJsonText] = useState<string | null>(null); // JSON 框里手改的文本；null 是没动过，照字段表显示
   const [jsonErr, setJsonErr] = useState("");
   const [importOpen, setImportOpen] = useState(false);
   const [importText, setImportText] = useState("");
@@ -101,20 +101,23 @@ export function TemplatesPage() {
   const firstId = rows[0]?.id ?? null;
   const curId = selId === NEW_ID ? (draft?.id === NEW_ID ? NEW_ID : firstId) : selId && rows.some((r) => r.id === selId) ? selId : firstId;
   const row = curId && curId !== NEW_ID ? (rows.find((r) => r.id === curId) ?? null) : null;
-  // 草稿只对打开时的那一修订有效：别处保存过、列表刷新后就以服务端为准。
-  const liveDraft = draft && draft.id === curId && (curId === NEW_ID || draft.revision === row?.revision) ? draft : null;
+  // 别处保存过、列表刷新后草稿也留着，不能把没保存的改动悄悄丢掉。
+  const liveDraft = draft && draft.id === curId ? draft : null;
   const name = liveDraft?.name ?? row?.name ?? "";
   const schema = liveDraft?.schema ?? (row ? objectSchema(row.schema) : null);
   const dirty = liveDraft !== null;
+  const json = jsonText ?? (schema ? schemaJSON(schema) : "");
+  // 自己保存成功后列表会先刷新、草稿随后才清，这一小段不算别处改过。
+  const behind = liveDraft && row && liveDraft.revision !== row.revision && !update.isPending ? row.revision : null;
 
   const edit = (patch: Partial<Pick<Draft, "name" | "schema">>) => {
     if (!curId || !schema) return;
-    setDraft({ id: curId, revision: row?.revision ?? 0, name, schema, ...patch });
+    setDraft({ id: curId, revision: liveDraft?.revision ?? row?.revision ?? 0, name, schema, ...patch });
   };
 
   const resetView = () => {
     setView("form");
-    setJsonText("");
+    setJsonText(null);
     setJsonErr("");
   };
 
@@ -138,7 +141,7 @@ export function TemplatesPage() {
 
   const applyJSON = (): ContentSchema | null => {
     try {
-      const next = parseSchemaJSON(jsonText);
+      const next = parseSchemaJSON(json);
       setJsonErr("");
       return next;
     } catch (e) {
@@ -150,7 +153,7 @@ export function TemplatesPage() {
   const switchView = (next: View) => {
     if (next === view || !schema) return;
     if (next === "json") {
-      setJsonText(schemaJSON(schema));
+      setJsonText(null);
       setJsonErr("");
       setView("json");
       return;
@@ -187,7 +190,7 @@ export function TemplatesPage() {
         setSelId(made.id);
         message.success("已新建");
       } else if (row) {
-        await update.mutateAsync({ id: row.id, expected: row.revision, name: cleanName, schema: canon });
+        await update.mutateAsync({ id: row.id, expected: liveDraft?.revision ?? row.revision, name: cleanName, schema: canon });
         setDraft(null);
         message.success("已保存");
       }
@@ -294,7 +297,7 @@ export function TemplatesPage() {
                 放弃修改
               </Button>
             ) : null}
-            <Button type="primary" loading={create.isPending || update.isPending} disabled={!schema || (!dirty && view === "form")} onClick={() => void save()}>
+            <Button type="primary" loading={create.isPending || update.isPending} disabled={!schema || !dirty} onClick={() => void save()}>
               保存
             </Button>
           </Space>
@@ -385,6 +388,19 @@ export function TemplatesPage() {
                   <span className="tpl-name-label">名称</span>
                   <Input value={name} maxLength={80} placeholder="比如 摆动参数" onChange={(e) => edit({ name: e.target.value })} />
                 </div>
+                {behind !== null ? (
+                  <Alert
+                    type="warning"
+                    showIcon
+                    className="tpl-hint"
+                    message={`别处已保存到修订 ${behind}，放弃修改可看最新。`}
+                    action={
+                      <Button size="small" onClick={() => setDraft((d) => (d && d.id === curId ? { ...d, revision: behind } : d))}>
+                        用我的改动
+                      </Button>
+                    }
+                  />
+                ) : null}
                 {curId === SEED_TPL_CORNER ? (
                   <Alert
                     type="warning"
@@ -405,8 +421,10 @@ export function TemplatesPage() {
                     <Input.TextArea
                       className="schema-json"
                       autoSize={{ minRows: 22 }}
-                      value={jsonText}
+                      value={json}
                       onChange={(e) => {
+                        // 第一次敲就建草稿，离开时才会问要不要放弃。
+                        if (!liveDraft) edit({});
                         setJsonText(e.target.value);
                         setJsonErr("");
                       }}
